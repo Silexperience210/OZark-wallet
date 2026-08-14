@@ -56,10 +56,15 @@ pub struct Config {
 
     /// When `true`, `POST /v1/admin/claim` lets the first authenticated caller
     /// become the operator (persisted) — as long as no admin exists yet. A
-    /// one-tap, no-hex operator setup. Gate it on only during setup, since anyone
-    /// who can reach the onion could otherwise claim. Ignored once an admin exists
-    /// (env `admin_pubkey` or a prior claim).
+    /// one-tap, no-hex operator setup. Ignored once an admin exists (env
+    /// `admin_pubkey` or a prior claim).
     pub allow_admin_claim: bool,
+
+    /// Bootstrap secret the caller must present (`X-Admin-Claim-Token` header) to
+    /// claim the operator role. `None` disables the one-tap claim — without it,
+    /// an operator must be preconfigured via `admin_pubkey`. Closes the "first
+    /// arrival wins" hole: only someone holding the token can claim.
+    pub admin_claim_token: Option<String>,
 
     /// How often the background maintenance loop runs reconciliation + the
     /// solvency audit + pending-invoice purge, in seconds. `0` disables the loop
@@ -131,6 +136,10 @@ impl Config {
             .ok()
             .map(|s| matches!(s.trim(), "1" | "true" | "yes" | "on"))
             .unwrap_or(false);
+        let admin_claim_token = std::env::var("OZARK_GATEWAY_ADMIN_CLAIM_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string());
 
         let reconcile_interval_secs = env_u64("OZARK_GATEWAY_RECONCILE_INTERVAL_SECS", 60);
         let ln_receive_ttl_secs = env_u64("OZARK_GATEWAY_LN_RECEIVE_TTL_SECS", 86_400);
@@ -175,6 +184,7 @@ impl Config {
             max_skew_secs,
             admin_pubkey,
             allow_admin_claim,
+            admin_claim_token,
             reconcile_interval_secs,
             ln_receive_ttl_secs,
             backup_dir,

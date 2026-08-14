@@ -46,12 +46,25 @@ impl GatewayClient {
 
     /// Authenticated GET; `path` includes any query string.
     pub async fn get(&self, path: &str) -> Result<Value, String> {
-        self.request("GET", path, None).await
+        self.request("GET", path, None, &[]).await
     }
 
     /// Authenticated POST with a JSON body (bound to the signature via `payload`).
     pub async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
-        self.request("POST", path, Some(body)).await
+        self.request("POST", path, Some(body), &[]).await
+    }
+
+    /// Authenticated POST carrying one extra header (e.g. the operator bootstrap
+    /// token for `/v1/admin/claim`).
+    pub async fn post_with_header(
+        &self,
+        path: &str,
+        body: Value,
+        header_name: &str,
+        header_value: &str,
+    ) -> Result<Value, String> {
+        self.request("POST", path, Some(body), &[(header_name, header_value)])
+            .await
     }
 
     async fn request(
@@ -59,6 +72,7 @@ impl GatewayClient {
         method: &str,
         path: &str,
         body: Option<Value>,
+        extra_headers: &[(&str, &str)],
     ) -> Result<Value, String> {
         let base = self.base_url.trim_end_matches('/');
         if base.is_empty() {
@@ -101,6 +115,9 @@ impl GatewayClient {
             .header(hyper::header::AUTHORIZATION, auth);
         if body.is_some() {
             builder = builder.header(hyper::header::CONTENT_TYPE, "application/json");
+        }
+        for (name, value) in extra_headers {
+            builder = builder.header(*name, *value);
         }
         let req = builder
             .body(Full::new(Bytes::from(body_bytes)))

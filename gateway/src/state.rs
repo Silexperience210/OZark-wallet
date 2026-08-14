@@ -20,6 +20,11 @@ pub struct AuthConfig {
     pub admin_pubkey: Option<String>,
     /// When true, `POST /v1/admin/claim` lets the first caller become operator.
     pub allow_admin_claim: bool,
+    /// Bootstrap secret required to claim the operator role when no admin exists
+    /// yet. `None` disables the one-tap claim entirely — a claimed operator must
+    /// then be preconfigured via `admin_pubkey`. Closes the "first arrival wins"
+    /// hole: only someone holding the token can claim.
+    pub admin_claim_token: Option<String>,
 }
 
 #[derive(Clone)]

@@ -170,6 +170,7 @@ export function Gateway({ onBack }: GatewayProps) {
 
   const [url, setUrl] = useState("");
   const [savedUrl, setSavedUrl] = useState("");
+  const [claimToken, setClaimToken] = useState(""); // jeton bootstrap opérateur (claim TOFU)
 
   const [assets, setAssets] = useState<HeldAsset[]>([]);
   const [loading, setLoading] = useState(false);
@@ -449,7 +450,7 @@ export function Gateway({ onBack }: GatewayProps) {
   const doClaimOperator = async () => {
     setBusy(true);
     try {
-      await invoke("gateway_admin_claim");
+      await invoke("gateway_admin_claim", { claimToken: claimToken.trim() });
       notify("Tu es désormais l'opérateur de ce nœud ✅", "success");
     } catch (e) {
       notify(String(e), "error");
@@ -1396,15 +1397,24 @@ export function Gateway({ onBack }: GatewayProps) {
               <div style={{ marginTop: 10 }}>
                 <p className="text-muted" style={{ fontSize: 10, marginBottom: 10 }}>
                   Réservé à l'opérateur du nœud. Si personne n'est encore opérateur (et que le
-                  nœud autorise le claim), appuie sur « Devenir opérateur » — un tap, aucun hex à
-                  copier. Ouvrir un canal d'asset débloque le routage LN (payer/recevoir).
+                  nœud autorise le claim), saisis le jeton de bootstrap du nœud puis appuie sur
+                  « Devenir opérateur ». Ouvrir un canal d'asset débloque le routage LN
+                  (payer/recevoir).
                 </p>
+
+                <input
+                  className="input"
+                  placeholder="Jeton de bootstrap (OZARK_GATEWAY_ADMIN_CLAIM_TOKEN)"
+                  value={claimToken}
+                  onChange={(e) => setClaimToken(e.target.value)}
+                  style={{ width: "100%", marginBottom: 10 }}
+                />
 
                 <button
                   className="btn btn-primary"
                   style={{ width: "100%", marginBottom: 10 }}
                   onClick={doClaimOperator}
-                  disabled={busy}
+                  disabled={busy || !claimToken.trim()}
                 >
                   {busy ? <span className="spinner" /> : null} Devenir opérateur de ce nœud
                 </button>
