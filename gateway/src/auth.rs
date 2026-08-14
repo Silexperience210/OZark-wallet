@@ -387,6 +387,7 @@ mod tests {
             max_skew_secs: 60,
             admin_pubkey: None,
             allow_admin_claim: false,
+            admin_claim_token: None,
         }
     }
 
