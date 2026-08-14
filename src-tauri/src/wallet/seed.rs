@@ -25,7 +25,6 @@ pub fn validate_mnemonic(phrase: &str) -> Result<Mnemonic, SeedError> {
 
 /// Extract seed bytes (64 bytes) from a mnemonic and optional passphrase.
 /// The returned bytes are zeroized on drop.
-#[allow(dead_code)]
 pub fn mnemonic_to_seed(
     mnemonic: &Mnemonic,
     passphrase: Option<&str>,

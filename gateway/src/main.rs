@@ -72,6 +72,7 @@ async fn run() -> Result<(), String> {
             max_skew_secs: cfg.max_skew_secs,
             admin_pubkey: cfg.admin_pubkey.clone(),
             allow_admin_claim: cfg.allow_admin_claim,
+            admin_claim_token: cfg.admin_claim_token.clone(),
         },
         fees: fees::FeePolicy {
             charge: cfg.charge_fees,

@@ -127,9 +127,17 @@ pub fn verify_nip98(
         return Err(AuthError::UrlMismatch);
     }
 
-    // The payload tag is optional (NIP-98); when present it must be the hex
-    // sha256 of the body, binding the exact request contents to the signature.
-    if let Some(p) = payload_tag {
+    // The payload tag cryptographically binds the body to the signature. For any
+    // method that can carry a body it is MANDATORY — an optional payload would
+    // let an intermediary alter the body (e.g. a send destination) without
+    // invalidating the signature. GET/HEAD are bodyless and may omit it.
+    let bodyless = method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD");
+    let payload = if bodyless {
+        payload_tag
+    } else {
+        Some(payload_tag.ok_or(AuthError::MissingTag("payload"))?)
+    };
+    if let Some(p) = payload {
         let digest = hex::encode(Sha256::digest(body));
         if !p.eq_ignore_ascii_case(&digest) {
             return Err(AuthError::PayloadMismatch);
@@ -379,6 +387,7 @@ mod tests {
             max_skew_secs: 60,
             admin_pubkey: None,
             allow_admin_claim: false,
+            admin_claim_token: None,
         }
     }
 

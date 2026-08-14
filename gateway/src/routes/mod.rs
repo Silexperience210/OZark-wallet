@@ -1030,6 +1030,22 @@ async fn admin_claim(
     if !state.auth.allow_admin_claim {
         return Err(GatewayError::Forbidden("admin claim is disabled".into()));
     }
+    // TOFU must not be "first arrival wins": require the bootstrap token so only
+    // someone holding the node's secret can claim the operator role.
+    let expected_token = state.auth.admin_claim_token.as_deref();
+    let provided_token = headers
+        .get("x-admin-claim-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (expected_token, provided_token) {
+        (Some(e), Some(p)) if e == p => {}
+        _ => {
+            return Err(GatewayError::Forbidden(
+                "admin claim requires the bootstrap token (X-Admin-Claim-Token)".into(),
+            ))
+        }
+    }
     if let Some(existing) = effective_admin(&state)? {
         if existing == caller {
             return Ok(Json(ClaimResponse {

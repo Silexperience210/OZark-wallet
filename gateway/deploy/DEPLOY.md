@@ -13,8 +13,9 @@ wallet (phone) ──Tor──▶ onion ──▶ [tor sidecar] ──▶ gatewa
 
 - Docker + Docker Compose on the node (Umbrel has both).
 - A running `litd`/`tapd` you can reach from Docker, and its **`tls.cert`** + a
-  **tapd macaroon** with mint/send/burn/list/addr permissions (the tapd
-  `admin.macaroon`).
+  **least-privilege tapd macaroon** with only mint/send/burn/list/addr
+  permissions. Do **not** use `admin.macaroon` (full permissions) — bake a scoped
+  one instead (see §2).
 
 ## 1. Get the files onto the node
 
@@ -34,7 +35,10 @@ them read-only; they are gitignored and never leave the box):
 ```sh
 mkdir -p secrets
 cp /path/to/litd/tls.cert          secrets/tls.cert
-cp /path/to/tapd/admin.macaroon    secrets/tapd.macaroon
+# Bake a LEAST-PRIVILEGE macaroon (mint/send/burn/list/addr — NOT admin.macaroon,
+# which grants total control of tapd). See `tapcli bakemacaroon --help` for the
+# exact permission names, then copy the scoped macaroon here:
+cp /path/to/tapd/<scoped>.macaroon secrets/tapd.macaroon
 ```
 
 On Umbrel the lightning app data lives under `~/umbrel/app-data/<lightning-app>/`.
@@ -51,6 +55,11 @@ Edit `.env` and set `OZARK_GATEWAY_TAPD_HOST` to your litd/tapd gRPC `host:port`
 - **Via the node's docker network**: uncomment the `networks:` blocks in
   `docker-compose.yml` (set the external network to your node's, e.g.
   `umbrel_main_network`) and use the service name, e.g. `litd:8443`.
+
+  > ⚠️ **Security**: attaching the gateway to a shared node network makes it
+  > reachable by every other container on that network, over plain HTTP. If you
+  > must use a shared network, always set `OZARK_GATEWAY_PUBLIC_URL` (strict URL
+  > binding) and prefer a dedicated network otherwise.
 
 ## 4. Build and start
 
@@ -106,3 +115,8 @@ The wallet reaches the onion through its own embedded Tor, so it works from anyw
   and every request must carry a valid NIP-98 signature. The custodial ledger means
   you (the operator) are trusted to honor balances — the exit door is on-chain
   send/withdraw.
+- **Operator claim (one-tap)**: to become the operator from the wallet, generate a
+  bootstrap token (`openssl rand -hex 32`), set `OZARK_GATEWAY_ADMIN_CLAIM_TOKEN`
+  in `.env` **and** `OZARK_GATEWAY_ALLOW_ADMIN_CLAIM=1`, restart, then paste that
+  same token into the wallet's « Devenir opérateur » field. Turn
+  `ALLOW_ADMIN_CLAIM` back off after claiming.
