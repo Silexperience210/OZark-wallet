@@ -11,7 +11,7 @@ use bdk_wallet::{KeychainKind, PersistedWallet, Wallet, WalletPersister};
 use bitcoin::bip32::Xpriv;
 use bitcoin::{Address, Amount, FeeRate, Network, NetworkKind};
 
-use crate::wallet::seed::validate_mnemonic;
+use crate::wallet::seed::{mnemonic_to_seed, validate_mnemonic};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OnchainTxSummary {
@@ -53,9 +53,9 @@ fn build_descriptors(
 > {
     let mnemonic =
         validate_mnemonic(mnemonic).map_err(|e| OnchainError::InvalidMnemonic(e.to_string()))?;
-    let seed = mnemonic.to_seed(passphrase.unwrap_or(""));
+    let seed = mnemonic_to_seed(&mnemonic, passphrase);
     let xprv =
-        Xpriv::new_master(network, &seed).map_err(|e| OnchainError::Bitcoin(e.to_string()))?;
+        Xpriv::new_master(network, seed.as_ref()).map_err(|e| OnchainError::Bitcoin(e.to_string()))?;
 
     let network_kind = NetworkKind::from(network);
     let (descriptor, descriptor_keymap, _) = Bip84(xprv, KeychainKind::External)
