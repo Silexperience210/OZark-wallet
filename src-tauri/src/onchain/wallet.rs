@@ -54,8 +54,8 @@ fn build_descriptors(
     let mnemonic =
         validate_mnemonic(mnemonic).map_err(|e| OnchainError::InvalidMnemonic(e.to_string()))?;
     let seed = mnemonic_to_seed(&mnemonic, passphrase);
-    let xprv =
-        Xpriv::new_master(network, seed.as_ref()).map_err(|e| OnchainError::Bitcoin(e.to_string()))?;
+    let xprv = Xpriv::new_master(network, seed.as_ref())
+        .map_err(|e| OnchainError::Bitcoin(e.to_string()))?;
 
     let network_kind = NetworkKind::from(network);
     let (descriptor, descriptor_keymap, _) = Bip84(xprv, KeychainKind::External)
