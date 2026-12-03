@@ -29,7 +29,7 @@ iota_stronghold = "2.1"
 bip39 = { version = "2.1", features = ["rand"] }
 bdk_wallet = { version = "3.1", features = ["keys-bip39", "rusqlite"] }
 bdk_esplora = { version = "0.22", features = ["async-https-rustls", "tokio"] }
-bark = { version = "0.2", package = "bark-wallet", default-features = false, features = ["rand", "sqlite", "native", "tls-webpki-roots", "bitcoind-rpc"] }
+bark = { version = "0.9.0", package = "bark-wallet", default-features = false, features = ["rand", "sqlite", "native", "tls-webpki-roots", "bitcoind-rpc"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 tonic = { version = "0.12", features = ["tls", "tls-roots"] }
 prost = "0.13"

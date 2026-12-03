@@ -5,12 +5,13 @@ use bark::lightning_invoice::Bolt11Invoice;
 use bark::lock_manager::memory::MemoryLockManager;
 use bark::persist::sqlite::SqliteClient;
 use bark::persist::BarkPersister;
-use bark::{Config, Wallet as BarkWallet};
+use bark::{Config, OpenWalletArgs, Wallet as BarkWallet, WalletSeed};
 use bitcoin::{Amount, Network};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::ark::arkade_address::encode_arkade_address;
 use crate::ark::config::ArkConfig;
+use crate::ark::db_guard;
 use crate::wallet::seed::validate_mnemonic;
 
 #[derive(Debug)]
@@ -163,35 +164,49 @@ impl ArkService {
                     let mut config = Config::network_default(network);
                     config.server_address = ark_config.server_address;
                     config.esplora_address = ark_config.esplora_address;
-                    config.server_access_token = ark_config.server_access_token;
-
-                    let db =
-                        Arc::new(SqliteClient::open(&db_path).map_err(|e| format!("sqlite: {e}"))?);
-
-                    let lock_manager = Box::new(MemoryLockManager::new());
-
-                    // If the wallet was already initialized, open it; otherwise create it.
-                    let existing = db
-                        .read_properties()
-                        .await
-                        .map_err(|e| format!("read properties: {e}"))?;
-
-                    if existing.is_some() {
-                        BarkWallet::open_with_exits(&mnemonic, db, config, lock_manager)
-                            .await
-                            .map_err(|e| format!("ark open failed: {e}"))
-                    } else {
-                        BarkWallet::create_with_exits(
-                            &mnemonic,
-                            network,
-                            config,
-                            db,
-                            lock_manager,
-                            false,
-                        )
-                        .await
-                        .map_err(|e| format!("ark create failed: {e}"))
+                    #[allow(deprecated)]
+                    {
+                        config.server_access_token = ark_config.server_access_token;
                     }
+
+                    // Never let Bark migrate an existing database without a
+                    // backup, and never open a database from a newer schema.
+                    let prepared = db_guard::prepare(&db_path)?;
+
+                    let db: Arc<dyn BarkPersister> = Arc::new(
+                        SqliteClient::open(&db_path).map_err(|e| {
+                            db_guard::migration_failed_message(
+                                &format!("sqlite: {e:#}"),
+                                &prepared,
+                            )
+                        })?,
+                    );
+
+                    // Same derivation as bark-wallet 0.2 (m/350'), so existing
+                    // VTXO keys are unchanged.
+                    let seed = WalletSeed::new_from_seed(network, &mnemonic.to_seed(""));
+
+                    BarkWallet::open(
+                        network,
+                        seed,
+                        config,
+                        OpenWalletArgs {
+                            run_daemon: false,
+                            persister: Some(db),
+                            lock_manager: Some(Box::new(MemoryLockManager::new())),
+                            onchain: None,
+                            create_if_not_exists: true,
+                            create_without_server: false,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(|e| {
+                        db_guard::migration_failed_message(
+                            &format!("ark open failed: {e:#}"),
+                            &prepared,
+                        )
+                    })
                 }
                 .await;
 
@@ -338,7 +353,7 @@ impl ArkService {
                                 }
                                 let amount = Amount::from_sat(amount_sats);
                                 let invoice = wallet
-                                    .bolt11_invoice(amount, description)
+                                    .bolt11_invoice(amount, description, None)
                                     .await
                                     .map_err(|e| e.to_string())?;
                                 Ok::<_, String>(invoice.to_string())
@@ -372,29 +387,27 @@ impl ArkService {
                                     return Err(format!("amount exceeds maximum: {amount_sats}"));
                                 }
                                 let amount = Amount::from_sat(amount_sats);
-                                let vtxos = wallet
+                                let movement = wallet
                                     .send_arkoor_payment(&address, amount)
                                     .await
                                     .map_err(|e| e.to_string())?;
-                                Ok::<_, String>(format!("sent ({} vtxo(s))", vtxos.len()))
+                                Ok::<_, String>(format!("sent (movement {})", movement.0))
                             }
                             .await;
                             let _ = respond.send(res);
                         }
                         Request::BoardFundingAddress { respond } => {
-                            let res = async {
-                                let wallet = wallet.lock().await;
-                                let (kp, _) = wallet
-                                    .derive_store_next_keypair()
-                                    .await
-                                    .map_err(|e| e.to_string())?;
-                                let (addr, _) = wallet
-                                    .board_funding_address(&kp)
-                                    .await
-                                    .map_err(|e| e.to_string())?;
-                                Ok::<_, String>(addr.to_string())
-                            }
-                            .await;
+                            // bark-wallet 0.9 removed `board_funding_address`: funding a
+                            // bare board address before the server has co-signed the
+                            // exit transaction can lock the coins until expiry, after
+                            // which the server can sweep them. Boards must now be
+                            // funded from an on-chain wallet Bark can drive.
+                            let res: Result<String, String> = Err(
+                                "board funding addresses were removed in bark-wallet 0.9 \
+                                 (funding one before the server co-signs is unsafe); \
+                                 board from the on-chain wallet instead"
+                                    .to_string(),
+                            );
                             let _ = respond.send(res);
                         }
                         Request::History { respond } => {
@@ -466,7 +479,7 @@ impl ArkService {
                                     .map(|v| VtxoSummary {
                                         vtxo_id: v.id().to_string(),
                                         amount_sats: v.amount().to_sat(),
-                                        expiry_height: v.expiry_height(),
+                                        expiry_height: v.expiry_height().to_u32(),
                                     })
                                     .collect::<Vec<_>>();
                                 Ok::<_, String>(summaries)
@@ -482,11 +495,11 @@ impl ArkService {
                                     .map_err(|e| format!("invalid bitcoin address: {e}"))?
                                     .require_network(network)
                                     .map_err(|e| format!("address network mismatch: {e}"))?;
-                                let txid = wallet
+                                let res = wallet
                                     .offboard_all(address)
                                     .await
                                     .map_err(|e| e.to_string())?;
-                                Ok::<_, String>(txid.to_string())
+                                Ok::<_, String>(res.txid.to_string())
                             }
                             .await;
                             let _ = respond.send(res);
@@ -507,11 +520,11 @@ impl ArkService {
                                     return Err(format!("amount exceeds maximum: {amount_sats}"));
                                 }
                                 let amount = Amount::from_sat(amount_sats);
-                                let txid = wallet
+                                let res = wallet
                                     .send_onchain(address, amount)
                                     .await
                                     .map_err(|e| e.to_string())?;
-                                Ok::<_, String>(txid.to_string())
+                                Ok::<_, String>(res.txid.to_string())
                             }
                             .await;
                             let _ = respond.send(res);
@@ -558,6 +571,7 @@ impl ArkService {
                                 let mut summaries = Vec::with_capacity(exits.len());
                                 let mut total_sats: u64 = 0;
                                 let mut claimable_sats: u64 = 0;
+                                let mut pending_total: u64 = 0;
                                 for exit in &exits {
                                     let sats = exit.amount().to_sat();
                                     total_sats = total_sats
@@ -569,6 +583,9 @@ impl ArkService {
                                                 "claimable total overflow".to_string()
                                             })?;
                                     }
+                                    if exit.state().is_pending() {
+                                        pending_total = pending_total.saturating_add(sats);
+                                    }
                                     summaries.push(ExitVtxoSummary {
                                         vtxo_id: exit.id().to_string(),
                                         amount_sats: sats,
@@ -578,8 +595,9 @@ impl ArkService {
                                     });
                                 }
 
-                                let pending_sats =
-                                    wallet.exit_mgr().try_pending_total().map(|a| a.to_sat());
+                                // `Exit::try_pending_total` was removed in bark-wallet 0.9;
+                                // sum the exits that are still pending instead.
+                                let pending_sats = Some(pending_total);
 
                                 Ok::<_, String>(ExitStatusSummary {
                                     has_pending: wallet.exit_mgr().has_pending_exits().await,
