@@ -44,7 +44,14 @@ export function CreateWallet({ onBack, onCreated }: CreateWalletProps) {
     setLoading(true);
     setError("");
     try {
-      await invoke("create_new_wallet", { password, wordCount: 12 });
+      // Enregistrer la phrase AFFICHÉE à l'utilisateur. `create_new_wallet`
+      // tirait une nouvelle phrase côté Rust : les mots recopiés ne
+      // restauraient alors pas le wallet réellement créé.
+      if (!mnemonic.trim()) {
+        setError("Aucune seed générée. Revenez à l'étape précédente.");
+        return;
+      }
+      await invoke("import_wallet", { password, mnemonic: mnemonic.trim() });
       onCreated();
     } catch (e) {
       setError(String(e));
