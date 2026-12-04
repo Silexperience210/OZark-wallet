@@ -66,6 +66,20 @@ interface ExitCostEstimate {
   onchain_shortfall_sats: number;
 }
 
+interface ArkBalanceDetails {
+  spendable_sats: number;
+  needs_refresh_sats: number;
+  pending_in_round_sats: number;
+  pending_lightning_send_sats: number;
+  claimable_lightning_receive_sats: number;
+  pending_arkoor_send_sats: number;
+  pending_board_sats: number;
+  pending_offboard_sats: number;
+  pending_exit_sats: number;
+  pending_sats: number;
+  total_sats: number;
+}
+
 interface MaintenanceStatus {
   running: boolean;
   passes: number;
@@ -86,6 +100,7 @@ export function Ark({ onBack }: ArkProps) {
   const { t } = useI18n();
   const { notify } = useNotification();
   const [balance, setBalance] = useState(0);
+  const [details, setDetails] = useState<ArkBalanceDetails | null>(null);
   const [address, setAddress] = useState("");
   const [arkadeAddress, setArkadeAddress] = useState("");
   const [sendAddress, setSendAddress] = useState("");
@@ -160,8 +175,11 @@ export function Ark({ onBack }: ArkProps) {
 
   async function fetchBalance() {
     try {
-      const sats = await invoke<number>("get_ark_balance_command");
-      setBalance(sats);
+      // Bark's full balance: total, spendable, and funds held by operations
+      // in progress (round, Lightning, board, offboard, exit).
+      const d = await invoke<ArkBalanceDetails>("get_ark_balance_details_command");
+      setDetails(d);
+      setBalance(d.total_sats);
     } catch (e) {
       console.error("Ark balance error:", e);
     }
@@ -574,6 +592,28 @@ export function Ark({ onBack }: ArkProps) {
           {vbtc} vBTC
         </div>
         <div className="text-secondary">{balance.toLocaleString()} sats</div>
+        {details && details.total_sats !== details.spendable_sats && (
+          <div className="text-muted" style={{ fontSize: "12px", marginTop: "6px", lineHeight: 1.6 }}>
+            Dépensable : {details.spendable_sats.toLocaleString()} sats
+            {[
+              ["À rafraîchir", details.needs_refresh_sats],
+              ["En tour", details.pending_in_round_sats],
+              ["Envoi Lightning en cours", details.pending_lightning_send_sats],
+              ["Réception Lightning à encaisser", details.claimable_lightning_receive_sats],
+              ["Envoi Ark en cours", details.pending_arkoor_send_sats],
+              ["Board en attente", details.pending_board_sats],
+              ["Offboard en cours", details.pending_offboard_sats],
+              ["Sortie en cours", details.pending_exit_sats],
+            ]
+              .filter(([, v]) => (v as number) > 0)
+              .map(([label, v]) => (
+                <span key={label as string}>
+                  {" · "}
+                  {label} : {(v as number).toLocaleString()}
+                </span>
+              ))}
+          </div>
+        )}
         <div style={{ display: "flex", gap: "10px", marginTop: "12px", flexWrap: "wrap" }}>
           <button className="btn btn-ghost" onClick={syncArk} disabled={syncing}>
             {syncing ? <span className="spinner" /> : <RefreshCw size={16} />}

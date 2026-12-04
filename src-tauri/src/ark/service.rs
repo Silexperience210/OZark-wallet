@@ -31,6 +31,9 @@ enum Request {
     Balance {
         respond: oneshot::Sender<Result<u64, String>>,
     },
+    BalanceDetails {
+        respond: oneshot::Sender<Result<ArkBalanceDetails, String>>,
+    },
     PayLightningInvoice {
         invoice: String,
         amount_sats: Option<u64>,
@@ -141,6 +144,45 @@ pub struct ExitStatusSummary {
     pub onchain_confirmed_sats: u64,
     /// Block height at which every tracked exit becomes claimable, if known.
     pub claimable_at_height: Option<u32>,
+}
+
+/// Ark balance as Bark accounts for it (`Wallet::balance`), including funds
+/// held by operations in progress, which the old spendable-only sum hid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ArkBalanceDetails {
+    /// Can be spent now (arkoor, Lightning, offboard, round).
+    pub spendable_sats: u64,
+    /// Expired or too deep for arkoor: still yours, refreshed by maintenance.
+    pub needs_refresh_sats: u64,
+    pub pending_in_round_sats: u64,
+    pub pending_lightning_send_sats: u64,
+    pub claimable_lightning_receive_sats: u64,
+    pub pending_arkoor_send_sats: u64,
+    pub pending_board_sats: u64,
+    pub pending_offboard_sats: u64,
+    pub pending_exit_sats: u64,
+    /// Sum of the pending_* fields.
+    pub pending_sats: u64,
+    /// Everything that belongs to the Ark wallet.
+    pub total_sats: u64,
+}
+
+impl From<&bark::Balance> for ArkBalanceDetails {
+    fn from(b: &bark::Balance) -> Self {
+        Self {
+            spendable_sats: b.spendable.to_sat(),
+            needs_refresh_sats: b.needs_refresh.to_sat(),
+            pending_in_round_sats: b.pending_in_round.to_sat(),
+            pending_lightning_send_sats: b.pending_lightning_send.to_sat(),
+            claimable_lightning_receive_sats: b.claimable_lightning_receive.to_sat(),
+            pending_arkoor_send_sats: b.pending_arkoor_send.to_sat(),
+            pending_board_sats: b.pending_board.to_sat(),
+            pending_offboard_sats: b.pending_offboard.to_sat(),
+            pending_exit_sats: b.pending_exit.to_sat(),
+            pending_sats: b.pending().to_sat(),
+            total_sats: b.total().to_sat(),
+        }
+    }
 }
 
 /// Estimated on-chain cost of a unilateral exit of the whole Ark balance,
@@ -400,6 +442,15 @@ impl ArkService {
                                         .ok_or_else(|| "ARK balance overflow".to_string())
                                 })?;
                                 Ok::<_, String>(sats)
+                            }
+                            .await;
+                            let _ = respond.send(res);
+                        }
+                        Request::BalanceDetails { respond } => {
+                            let res = async {
+                                let wallet = wallet.lock().await;
+                                let b = wallet.balance().await.map_err(|e| format!("{e:#}"))?;
+                                Ok::<_, String>(ArkBalanceDetails::from(&b))
                             }
                             .await;
                             let _ = respond.send(res);
@@ -905,6 +956,14 @@ impl ArkService {
         rx.await.map_err(|_| "ark service dropped response")?
     }
 
+    pub async fn balance_details(&self) -> Result<ArkBalanceDetails, String> {
+        let (respond, rx) = oneshot::channel();
+        self.tx
+            .send(Request::BalanceDetails { respond })
+            .map_err(|_| "ark service stopped")?;
+        rx.await.map_err(|_| "ark service dropped response")?
+    }
+
     pub async fn pay_lightning_invoice(
         &self,
         invoice: String,
@@ -1076,6 +1135,31 @@ impl ArkService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sat(n: u64) -> Amount {
+        Amount::from_sat(n)
+    }
+
+    #[test]
+    fn balance_details_count_pending_funds() {
+        let b = bark::Balance {
+            spendable: sat(10_000),
+            needs_refresh: sat(2_000),
+            pending_lightning_send: sat(300),
+            claimable_lightning_receive: sat(400),
+            pending_in_round: sat(5_000),
+            pending_exit: sat(7_000),
+            pending_board: sat(20_000),
+            pending_arkoor_send: sat(600),
+            pending_offboard: sat(800),
+        };
+        let d = ArkBalanceDetails::from(&b);
+        assert_eq!(d.spendable_sats, 10_000);
+        assert_eq!(d.pending_sats, 300 + 400 + 5_000 + 7_000 + 20_000 + 600 + 800);
+        assert_eq!(d.total_sats, 10_000 + 2_000 + d.pending_sats);
+        // The old OZark balance (spendable only) missed all of this:
+        assert!(d.total_sats > d.spendable_sats + d.needs_refresh_sats);
+    }
 
     #[test]
     fn exit_estimate_with_enough_onchain_funds() {

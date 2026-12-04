@@ -513,6 +513,18 @@ pub async fn get_ark_balance_command(state: State<'_, WalletState>) -> Result<u6
     service.balance().await
 }
 
+/// Detailed Ark balance (spendable, needs refresh, and every pending kind).
+#[command]
+pub async fn get_ark_balance_details_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::service::ArkBalanceDetails, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.balance_details().await
+}
+
 #[command]
 pub async fn pay_lightning_invoice(
     state: State<'_, WalletState>,

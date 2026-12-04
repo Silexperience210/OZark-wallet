@@ -47,7 +47,9 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
   const [address, setAddress] = useState("");
   const [arkAddress, setArkAddress] = useState("");
   const [balance, setBalance] = useState(0);
+  // Total Ark funds (incl. pending operations) and the spendable part.
   const [arkBalance, setArkBalance] = useState(0);
+  const [arkSpendable, setArkSpendable] = useState(0);
   const [taprootTokens, setTaprootTokens] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -173,8 +175,11 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
 
   async function fetchArkBalance() {
     try {
-      const sats = await invoke<number>("get_ark_balance_command");
-      setArkBalance(sats);
+      const d = await invoke<{ total_sats: number; spendable_sats: number }>(
+        "get_ark_balance_details_command",
+      );
+      setArkBalance(d.total_sats);
+      setArkSpendable(d.spendable_sats);
     } catch (e) {
       console.error("Ark balance error:", e);
     }
@@ -343,6 +348,7 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
         </div>
         <div className="text-secondary">
           {total.toLocaleString()} sats · on-chain {balance.toLocaleString()} + Ark {arkBalance.toLocaleString()}
+          {arkBalance > arkSpendable && ` (dont ${(arkBalance - arkSpendable).toLocaleString()} en attente ou à rafraîchir)`}
         </div>
         {fiatRate && (
           <div className="text-muted" style={{ fontSize: 13, marginTop: 4 }}>
@@ -391,7 +397,7 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
         <AssetCard
           icon={<Shield size={20} />}
           name="Lightning (via Ark)"
-          balance={`${arkBalance.toLocaleString()} sats`}
+          balance={`${arkSpendable.toLocaleString()} sats`}
           color="#f97316"
           onClick={onLightning}
         />
