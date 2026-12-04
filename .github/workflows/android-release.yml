@@ -18,12 +18,10 @@ jobs:
     env:
       PROTOC: /usr/bin/protoc
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      # Default tapd node, injected at compile time from repo secrets so the
-      # credentials are NOT stored in source. Leave the secrets unset to ship an
-      # APK with no embedded default node (user must configure their own tapd).
-      OZARK_DEFAULT_TAPD_HOST: ${{ secrets.OZARK_DEFAULT_TAPD_HOST }}
-      OZARK_DEFAULT_TAPD_CERT: ${{ secrets.OZARK_DEFAULT_TAPD_CERT }}
-      OZARK_DEFAULT_TAPD_MACAROON: ${{ secrets.OZARK_DEFAULT_TAPD_MACAROON }}
+      # No default tapd node is embedded in release builds. A macaroon compiled
+      # into a public APK can be extracted by anyone, and every user would share
+      # the same node and assets. Each user connects their own tapd node.
+      # Do NOT reintroduce OZARK_DEFAULT_TAPD_* here.
       # Default OZark gateway onion (custodial method): the app auto-connects the
       # Vault screen to this, no manual entry. Not a secret in the crypto sense (an
       # onion is just an endpoint; NIP-98 + per-user isolation are the protection),

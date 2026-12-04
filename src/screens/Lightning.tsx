@@ -7,6 +7,19 @@ import { QRImage } from "../components/QRImage";
 import { useNotification } from "../contexts/NotificationContext";
 import { useI18n } from "../i18n/I18nContext";
 import { MainnetBanner } from "../components/MainnetBanner";
+import { ConfirmModal, type ConfirmDetail } from "../components/ConfirmModal";
+import { fmtSats, networkLabel, sameNetwork } from "../lib/sendSummary";
+import { fill } from "../i18n/strings";
+
+interface DecodedInvoice {
+  amount_sats: number | null;
+  is_expired: boolean;
+  expiry_seconds: number;
+  payment_hash: string;
+  network: string;
+  description: string | null;
+  payee: string;
+}
 
 interface LightningProps {
   onBack: () => void;
@@ -29,6 +42,11 @@ export function Lightning({ onBack, initialInvoice }: LightningProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  // Mandatory summary before paying.
+  const [payReview, setPayReview] = useState<{
+    details: ConfirmDetail[];
+    params: { invoice: string; amountSats: number | null; confirmedAmountSats: number };
+  } | null>(null);
 
   useEffect(() => {
     fetchArkBalance();
@@ -56,7 +74,8 @@ export function Lightning({ onBack, initialInvoice }: LightningProps) {
     }
   }
 
-  async function pay() {
+  // Step 1: decode the invoice, estimate Bark's fee and show the summary.
+  async function reviewPay() {
     if (!payInvoice) return;
     let amount: number | null = null;
     if (payAmount) {
@@ -70,10 +89,65 @@ export function Lightning({ onBack, initialInvoice }: LightningProps) {
     setError("");
     setPayResult("");
     try {
-      const result = await invoke<string>("pay_lightning_invoice", {
-        invoice: payInvoice,
-        amountSats: amount,
-      });
+      const inv = await invoke<DecodedInvoice>("decode_lightning_invoice", { invoice: payInvoice });
+      if (inv.is_expired) throw new Error(t("review.lnExpired"));
+      if (!sameNetwork(inv.network, network)) {
+        throw new Error(
+          fill(t("review.lnWrongNetwork"), {
+            invoice: networkLabel(t, inv.network),
+            wallet: networkLabel(t, network),
+          }),
+        );
+      }
+      if (inv.amount_sats !== null && amount !== null && inv.amount_sats !== amount) {
+        throw new Error(
+          fill(t("review.lnAmountOverride"), { invoice: fmtSats(inv.amount_sats), custom: fmtSats(amount) }),
+        );
+      }
+      const toPay = inv.amount_sats ?? amount;
+      if (toPay === null) throw new Error(t("review.lnNoAmount"));
+      let feeLine = t("review.unknownFee");
+      let totalLine = "";
+      try {
+        const est = await invoke<{ fee_sats: number; total_sats: number }>("estimate_ark_send_fee", {
+          kind: "lightning",
+          amountSats: toPay,
+        });
+        feeLine = fill(t("review.barkEstimate"), { fee: fmtSats(est.fee_sats) });
+        totalLine = fmtSats(est.total_sats);
+      } catch (e) {
+        console.error("fee estimate error:", e);
+      }
+      const mins = Math.round(inv.expiry_seconds / 60);
+      const details: ConfirmDetail[] = [
+        { label: t("review.recipient"), value: inv.payee, mono: true },
+        { label: t("review.description"), value: inv.description || t("review.none") },
+        { label: t("review.amount"), value: fmtSats(toPay) },
+        { label: t("review.fee"), value: feeLine },
+      ];
+      if (totalLine) details.push({ label: t("review.total"), value: totalLine });
+      details.push(
+        { label: t("review.network"), value: fill(t("review.lightningOn"), { network: networkLabel(t, inv.network) }) },
+        { label: t("review.validity"), value: fill(t("review.validityValue"), { min: mins }) },
+      );
+      setPayReview({ details, params: { invoice: payInvoice, amountSats: amount, confirmedAmountSats: toPay } });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Step 2: pay exactly what was confirmed (Rust re-checks the amount).
+  async function pay() {
+    if (!payReview) return;
+    const params = payReview.params;
+    setPayReview(null);
+    setLoading(true);
+    setError("");
+    setPayResult("");
+    try {
+      const result = await invoke<string>("pay_lightning_invoice", params);
       setPayResult(result);
       notify(t("notifications.paymentSent"), "success");
       setPayInvoice("");
@@ -232,7 +306,7 @@ export function Lightning({ onBack, initialInvoice }: LightningProps) {
           onChange={(e) => setPayAmount(e.target.value)}
           style={{ marginBottom: "12px" }}
         />
-        <button type="button" className="btn btn-primary" onClick={pay} disabled={loading || !payInvoice}>
+        <button type="button" className="btn btn-primary" onClick={reviewPay} disabled={loading || !payInvoice}>
           <Zap size={16} /> {t("lightning.pay")}
         </button>
         {payResult && (
@@ -320,6 +394,16 @@ export function Lightning({ onBack, initialInvoice }: LightningProps) {
       </motion.div>
 
       {error && <div className="error">{error}</div>}
+
+      <ConfirmModal
+        open={!!payReview}
+        title={t("review.lnTitle")}
+        message={t("review.lnMessage")}
+        details={payReview?.details}
+        confirmText={t("review.lnConfirm")}
+        onConfirm={pay}
+        onCancel={() => setPayReview(null)}
+      />
     </div>
   );
 }

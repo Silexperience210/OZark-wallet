@@ -9,6 +9,37 @@ pub struct ArkConfig {
     pub esplora_address: Option<String>,
     pub server_access_token: Option<String>,
     pub network: String,
+    /// Optional bitcoind node used as Bark's chain source (and to sync the
+    /// on-chain wallet for exit fee-bumping) instead of Esplora. Only used
+    /// when `esplora_address` is empty. Not exposed in the UI: set it in
+    /// `ark-config.json` (self-hosted node, regtest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitcoind: Option<BitcoindConfig>,
+}
+
+/// bitcoind RPC access for Bark's chain source. Prefer `cookiefile`; a
+/// `user`/`pass` pair is stored in clear in `ark-config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BitcoindConfig {
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookiefile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass: Option<String>,
+}
+
+impl BitcoindConfig {
+    /// RPC authentication, cookie file first.
+    pub fn auth(&self) -> Result<bitcoin_ext::rpc::Auth, String> {
+        use bitcoin_ext::rpc::Auth;
+        match (&self.cookiefile, &self.user, &self.pass) {
+            (Some(c), _, _) => Ok(Auth::CookieFile(c.into())),
+            (None, Some(u), Some(p)) => Ok(Auth::UserPass(u.clone(), p.clone())),
+            _ => Err("bitcoind config needs a cookiefile or a user and pass".into()),
+        }
+    }
 }
 
 impl Default for ArkConfig {
@@ -25,6 +56,7 @@ impl ArkConfig {
             esplora_address: Some("https://esplora.signet.2nd.dev".into()),
             server_access_token: None,
             network: "signet".into(),
+            bitcoind: None,
         }
     }
 
@@ -35,6 +67,7 @@ impl ArkConfig {
             esplora_address: Some("https://mempool.second.tech/api".into()),
             server_access_token: None,
             network: "bitcoin".into(),
+            bitcoind: None,
         }
     }
 }
@@ -82,6 +115,36 @@ mod tests {
             cfg.esplora_address,
             Some("https://mempool.second.tech/api".to_string())
         );
+    }
+
+    #[test]
+    fn config_without_bitcoind_still_loads() {
+        let json = r#"{"server_address":"https://ark.second.tech","esplora_address":null,
+            "server_access_token":null,"network":"bitcoin"}"#;
+        let cfg: ArkConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.bitcoind, None);
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("bitcoind"));
+    }
+
+    #[test]
+    fn bitcoind_auth_prefers_cookie() {
+        let mut b = BitcoindConfig {
+            address: "http://127.0.0.1:18443".into(),
+            cookiefile: Some("/tmp/.cookie".into()),
+            user: Some("u".into()),
+            pass: Some("p".into()),
+        };
+        assert!(matches!(
+            b.auth().unwrap(),
+            bitcoin_ext::rpc::Auth::CookieFile(_)
+        ));
+        b.cookiefile = None;
+        assert!(matches!(
+            b.auth().unwrap(),
+            bitcoin_ext::rpc::Auth::UserPass(..)
+        ));
+        b.pass = None;
+        assert!(b.auth().is_err());
     }
 
     #[test]

@@ -66,6 +66,15 @@
 3. Listez vos actifs, mintez-en de nouveaux, générez des adresses ou envoyez des assets.
 4. Depuis la section **Backup des proofs**, exportez les proofs de vos assets en JSON ou vérifiez un proof collé.
 
+## Compte partagé (passerelle) : fonds gardés par un tiers
+
+L’écran **Compte partagé** (bouton du tableau de bord) passe par une passerelle
+tenue par un opérateur. **Ce n’est pas de l’auto-garde** : les actifs Taproot et
+les sats déposés sont sur le nœud de l’opérateur ; votre solde n’est qu’une ligne
+de son grand livre, rattachée à votre clé Nostr. L’opérateur peut déplacer,
+bloquer ou perdre ces fonds, et votre seed OZark ne permet pas de les récupérer
+sans lui. N’y laissez que ce que vous acceptez de lui confier.
+
 ## Historique
 
 - L’écran **Historique** regroupe les transactions on-chain et Ark.
@@ -75,6 +84,31 @@
 
 - **Config ASP** (écran ARK) : modifiez l’URL du serveur Ark, l’URL Esplora et le token d’accès.
 - **Réseau** : Signet par défaut. Le mainnet peut être sélectionné via la config ASP (avec avertissement).
+
+## Mise à jour de la base Ark
+
+Depuis la migration vers bark-wallet 0.9, OZark met à jour la base Ark
+(`ozark-wallet.db`, dans le dossier de données de l’application) au premier
+déverrouillage. Juste avant, il en fait une copie complète à côté de l’original :
+`ozark-wallet.db.schema34-<horodatage>.bak`. Si la copie échoue, le portefeuille
+Ark ne s’ouvre pas et la base n’est pas touchée.
+
+La mise à jour est à sens unique : une base mise à jour ne doit plus être ouverte
+par OZark 0.5.16 ou antérieur. Pour revenir en arrière, remettez la copie `.bak`
+à la place de `ozark-wallet.db`, application fermée.
+
+Si la mise à jour échoue, le message d’erreur donne le chemin de la copie :
+
+1. fermez OZark ;
+2. ne supprimez **ni** la base **ni** la copie : elles contiennent l’état de vos VTXO ;
+3. si la base a été laissée dans un état intermédiaire, remettez la copie `.bak` à
+   la place de `ozark-wallet.db` ;
+4. signalez l’erreur (issue GitHub) avec le journal.
+
+Vos fonds Ark restent récupérables : les clés viennent de votre phrase de
+récupération, et les VTXO peuvent être retrouvés par la récupération de Bark ou
+sortis avec la base restaurée. Une base écrite par une version plus récente de
+Bark est refusée telle quelle : mettez OZark à jour.
 
 ## Passer en mainnet Bitcoin
 

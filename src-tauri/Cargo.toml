@@ -29,8 +29,18 @@ iota_stronghold = "2.1"
 bip39 = { version = "2.1", features = ["rand"] }
 bdk_wallet = { version = "3.1", features = ["keys-bip39", "rusqlite"] }
 bdk_esplora = { version = "0.22", features = ["async-https-rustls", "tokio"] }
-bark = { version = "0.2", package = "bark-wallet", default-features = false, features = ["rand", "sqlite", "native", "tls-webpki-roots", "bitcoind-rpc"] }
-tokio = { version = "1", features = ["rt", "sync"] }
+bark = { version = "0.9.0", package = "bark-wallet", default-features = false, features = ["rand", "sqlite", "native", "tls-webpki-roots", "bitcoind-rpc"] }
+# Same crate Bark uses: CPFP construction for exit fee-bumping (WalletExt) and
+# the bitcoind RPC client.
+# Sovereignty gauge and exit drill (pure logic, copied from the Maille project).
+maille-gauge = { path = "crates/maille-gauge", features = ["serde"] }
+bark-bitcoin-ext = { version = "0.9.0", default-features = false, features = ["bdk", "rpc"] }
+# Sync of the on-chain wallet from a bitcoind node (Bark chain source).
+bdk_bitcoind_rpc = "0.22"
+# Needed to implement bark::onchain::OnchainWalletTrait.
+async-trait = "0.1"
+anyhow = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 tonic = { version = "0.12", features = ["tls", "tls-roots"] }
 prost = "0.13"
 hex = "0.4"

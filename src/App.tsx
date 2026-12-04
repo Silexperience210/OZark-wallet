@@ -115,6 +115,17 @@ function AppContent() {
     }
   }, [pendingInvoice, screen]);
 
+  // Real lock: Rust drops keys, services and background tasks; the unlock
+  // screen then rebuilds everything from the password.
+  async function handleLock() {
+    try {
+      await invoke("lock_wallet");
+    } catch (e) {
+      notify(`${t("lock.failed")} ${String(e)}`, "error");
+    }
+    setScreen("unlock");
+  }
+
   function handleReset() {
     setResetModalOpen(true);
   }
@@ -187,7 +198,7 @@ function AppContent() {
           )}
           {screen === "dashboard" && (
             <Dashboard
-              onLogout={() => setScreen("unlock")}
+              onLogout={handleLock}
               onBackup={() => setScreen("backup")}
               onTaproot={() => setScreen("taproot")}
               onLightning={() => setScreen("lightning")}

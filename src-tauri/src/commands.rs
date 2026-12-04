@@ -84,23 +84,11 @@ async fn initialize_wallet_state(
     match crate::market::identity::keys_from_mnemonic(mnemonic) {
         Ok(keys) => {
             if let Ok(mut guard) = state.nostr.lock() {
-                *guard = Some(keys.clone());
+                *guard = Some(keys);
             }
-            // Spawn the desk listener so this node serves remote buyers while the
-            // app is open (the same logic will later run 24/7 on Umbrel).
-            let ctx = crate::market::desk_listener::ListenerCtx {
-                keys,
-                desk: state.desk.clone(),
-                orders: state.orders.clone(),
-                ark: state.ark.clone(),
-                data_dir: WalletState::data_dir(app_handle)?,
-            };
-            let listener = tauri::async_runtime::spawn(async move {
-                crate::market::desk_listener::run(ctx).await;
-            });
-            if let Ok(mut tasks) = state.bg_tasks.lock() {
-                tasks.push(listener);
-            }
+            // The remote desk listener is not started: remote desk settlement is
+            // frozen (see market::commands::REMOTE_DESK_FROZEN). It would pay seller
+            // invoices automatically from the Ark balance for any Nostr peer.
         }
         Err(e) => log::error!("nostr identity derivation failed: {e}"),
     }
@@ -123,8 +111,30 @@ async fn initialize_wallet_state(
     let ark_state = state.ark.clone();
     let ark_init = state.bg_init.clone();
     let mnemonic_for_ark = mnemonic.to_string();
+    // Bark uses OZark's on-chain wallet to pay exit fees (CPFP) and to board.
+    let (onchain_for_ark, onchain_db_for_ark) = {
+        let w = state.onchain.lock().map_err(|e| e.to_string())?;
+        let p = state.onchain_db_path.lock().map_err(|e| e.to_string())?;
+        (
+            w.as_ref()
+                .cloned()
+                .ok_or("on-chain wallet not initialized")?,
+            p.as_ref()
+                .cloned()
+                .ok_or("on-chain wallet not initialized")?,
+        )
+    };
     let ark_handle = tauri::async_runtime::spawn(async move {
-        match ark::ArkService::start(mnemonic_for_ark, network, ark_db, ark_config).await {
+        match ark::ArkService::start(
+            mnemonic_for_ark,
+            network,
+            ark_db,
+            ark_config,
+            onchain_for_ark,
+            onchain_db_for_ark,
+        )
+        .await
+        {
             Ok(service) => {
                 if let Ok(mut guard) = ark_state.lock() {
                     *guard = Some(service);
@@ -326,6 +336,27 @@ pub async fn delete_wallet_command(
 
     // 3. Clear in-memory wallet state so the UI cannot keep spending from a deleted
     //    wallet. Dropping the tapd client also tears down its gRPC streams (Drop).
+    drop_unlocked_state(&state).await;
+
+    // 4. Remove every on-disk data file this wallet created so no plaintext config,
+    //    SQLite database, or Tor cache survives the reset.
+    let data_dir = WalletState::data_dir(&app_handle)?;
+    purge_wallet_files(&data_dir);
+
+    Ok(())
+}
+
+/// Forget everything an unlock put in memory: background tasks (tapd connect and
+/// supervisor, which hold a copy of the password), the on-chain wallet (private
+/// keys), the Ark service (Bark wallet and seed; its thread and maintenance stop
+/// once the last handle is dropped), the tapd client (macaroon) and the Nostr
+/// keys. Files are untouched.
+pub(crate) async fn drop_unlocked_state(state: &WalletState) {
+    if let Ok(mut tasks) = state.bg_tasks.lock() {
+        for t in tasks.drain(..) {
+            t.abort();
+        }
+    }
     if let Ok(mut guard) = state.onchain.lock() {
         *guard = None;
     }
@@ -336,18 +367,23 @@ pub async fn delete_wallet_command(
         let mut guard = state.taproot.lock().await;
         *guard = None;
     }
+    if let Ok(mut guard) = state.nostr.lock() {
+        *guard = None;
+    }
     if let Ok(mut guard) = state.onchain_db_path.lock() {
         *guard = None;
     }
     if let Ok(mut init) = state.bg_init.lock() {
         *init = crate::BackgroundInit::default();
     }
+}
 
-    // 4. Remove every on-disk data file this wallet created so no plaintext config,
-    //    SQLite database, or Tor cache survives the reset.
-    let data_dir = WalletState::data_dir(&app_handle)?;
-    purge_wallet_files(&data_dir);
-
+/// Lock the wallet: drop every secret and unlocked service from memory. Until
+/// the next `unlock_wallet_command`, every spending command fails with
+/// "Wallet not unlocked".
+#[command]
+pub async fn lock_wallet(state: State<'_, WalletState>) -> Result<(), String> {
+    drop_unlocked_state(&state).await;
     Ok(())
 }
 
@@ -445,6 +481,8 @@ pub async fn send_onchain(
     address: String,
     amount_sats: u64,
     fee_rate: u64,
+    max_fee_sats: u64,
+    allow_high_fee: Option<bool>,
 ) -> Result<String, String> {
     let wallet = {
         let guard = state.onchain.lock().map_err(|e| e.to_string())?;
@@ -454,7 +492,33 @@ pub async fn send_onchain(
         let guard = state.onchain_db_path.lock().map_err(|e| e.to_string())?;
         guard.as_ref().cloned().ok_or("Wallet not unlocked")?
     };
-    onchain::send_to_address(&wallet, &db_path, &address, amount_sats, fee_rate)
+    onchain::send_to_address(
+        &wallet,
+        &db_path,
+        &address,
+        amount_sats,
+        fee_rate,
+        max_fee_sats,
+        allow_high_fee.unwrap_or(false),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Build the on-chain send without signing it and return what the user must
+/// confirm: destination, amount, real fee, network and a high-fee warning.
+#[command]
+pub async fn preview_onchain_send(
+    state: State<'_, WalletState>,
+    address: String,
+    amount_sats: u64,
+    fee_rate: u64,
+) -> Result<onchain::OnchainSendPreview, String> {
+    let wallet = {
+        let guard = state.onchain.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    onchain::preview_send(&wallet, &address, amount_sats, fee_rate)
         .await
         .map_err(|e| e.to_string())
 }
@@ -495,17 +559,129 @@ pub async fn get_ark_balance_command(state: State<'_, WalletState>) -> Result<u6
     service.balance().await
 }
 
+/// Chain tip and fee rates (fast/regular/slow) from Bark's chain source for
+/// the configured network.
+#[command]
+pub async fn get_ark_chain_info_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::service::ChainInfo, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.chain_info().await
+}
+
+/// Detailed Ark balance (spendable, needs refresh, and every pending kind).
+#[command]
+pub async fn get_ark_balance_details_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::service::ArkBalanceDetails, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.balance_details().await
+}
+
+/// Amount a Lightning payment will send, checked against the amount the user
+/// confirmed in the summary: an invoice without an amount needs one from the
+/// user, an invoice with an amount must not be overridden, and the confirmed
+/// figure must be the one paid.
+pub(crate) fn check_lightning_confirmation(
+    invoice_amount_sats: Option<u64>,
+    user_amount_sats: Option<u64>,
+    confirmed_amount_sats: u64,
+) -> Result<u64, String> {
+    let amount = match (invoice_amount_sats, user_amount_sats) {
+        (Some(inv), Some(user)) if inv != user => {
+            return Err(format!(
+                "la facture demande {inv} sat, montant saisi {user} sat : rien n'a été payé"
+            ))
+        }
+        (Some(inv), _) => inv,
+        (None, Some(user)) => user,
+        (None, None) => return Err("facture sans montant : indique le montant à payer".to_string()),
+    };
+    if amount == 0 {
+        return Err("montant nul : rien n'a été payé".to_string());
+    }
+    if amount != confirmed_amount_sats {
+        return Err(format!(
+            "montant à payer {amount} sat différent du montant confirmé \
+             {confirmed_amount_sats} sat : rien n'a été payé"
+        ));
+    }
+    Ok(amount)
+}
+
 #[command]
 pub async fn pay_lightning_invoice(
     state: State<'_, WalletState>,
     invoice: String,
     amount_sats: Option<u64>,
+    confirmed_amount_sats: u64,
 ) -> Result<String, String> {
+    use bark::lightning_invoice::Bolt11Invoice;
+    let decoded = invoice
+        .trim()
+        .parse::<Bolt11Invoice>()
+        .map_err(|e| format!("invalid lightning invoice: {e}"))?;
+    if decoded.is_expired() {
+        return Err("facture expirée : rien n'a été payé".to_string());
+    }
+    check_lightning_confirmation(
+        decoded.amount_milli_satoshis().map(|m| m.div_ceil(1000)),
+        amount_sats,
+        confirmed_amount_sats,
+    )?;
     let service = {
         let guard = state.ark.lock().map_err(|e| e.to_string())?;
         guard.as_ref().cloned().ok_or("Wallet not unlocked")?
     };
     service.pay_lightning_invoice(invoice, amount_sats).await
+}
+
+/// Sovereignty gauge of the Ark wallet (spec-jauge.md): share recoverable
+/// without the operator, VTXO states and exit cost (the higher of OZark's and
+/// Bark's figures).
+#[command]
+pub async fn get_ark_sovereignty_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::gauge::SovereigntyReport, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.sovereignty().await
+}
+
+/// Dry-run unilateral exit of some (or all) VTXOs: checks the pre-signed
+/// chains and prices them. Never signs nor broadcasts anything.
+#[command]
+pub async fn run_ark_exit_drill_command(
+    state: State<'_, WalletState>,
+    vtxo_ids: Option<Vec<String>>,
+) -> Result<Vec<ark::gauge::DrillResult>, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.exit_drill(vtxo_ids).await
+}
+
+/// Server fee Bark expects for a Lightning or Ark send, for the confirmation.
+#[command]
+pub async fn estimate_ark_send_fee(
+    state: State<'_, WalletState>,
+    kind: ark::service::SendKind,
+    amount_sats: u64,
+) -> Result<ark::service::SendFeeEstimate, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.estimate_send_fee(kind, amount_sats).await
 }
 
 #[derive(serde::Serialize)]
@@ -514,22 +690,34 @@ pub struct DecodedInvoice {
     pub is_expired: bool,
     pub expiry_seconds: u64,
     pub payment_hash: String,
+    /// Network the invoice is for ("bitcoin", "signet", "regtest"…).
+    pub network: String,
+    pub description: Option<String>,
+    /// Recipient node id (hex).
+    pub payee: String,
 }
 
 /// Decode a BOLT11 invoice without spending, so the UI (and deep-link handler)
 /// can show and validate the amount/expiry before the user pays.
 #[command]
 pub fn decode_lightning_invoice(invoice: String) -> Result<DecodedInvoice, String> {
-    use bark::lightning_invoice::Bolt11Invoice;
+    use bark::lightning_invoice::{Bolt11Invoice, Bolt11InvoiceDescriptionRef};
     let inv = invoice
         .trim()
         .parse::<Bolt11Invoice>()
         .map_err(|e| format!("invalid lightning invoice: {e}"))?;
+    let description = match inv.description() {
+        Bolt11InvoiceDescriptionRef::Direct(d) => Some(d.to_string()),
+        Bolt11InvoiceDescriptionRef::Hash(_) => None,
+    };
     Ok(DecodedInvoice {
-        amount_sats: inv.amount_milli_satoshis().map(|m| m / 1000),
+        amount_sats: inv.amount_milli_satoshis().map(|m| m.div_ceil(1000)),
         is_expired: inv.is_expired(),
         expiry_seconds: inv.expiry_time().as_secs(),
         payment_hash: inv.payment_hash().to_string(),
+        network: inv.network().to_string(),
+        description,
+        payee: inv.get_payee_pub_key().to_string(),
     })
 }
 
@@ -1094,12 +1282,20 @@ pub fn save_ark_config_command(
     // Validate network and URLs before persisting anything.
     validate_ark_config(&config)?;
 
+    // Keep a bitcoind chain source set in ark-config.json (not editable in the
+    // UI) as long as the network does not change.
+    let bitcoind = ark::load_ark_config(&app_handle)
+        .ok()
+        .filter(|prev| prev.network == config.network)
+        .and_then(|prev| prev.bitcoind);
+
     // Persist the non-sensitive part of the config without the token.
     let cfg = ark::ArkConfig {
         server_address: config.server_address,
         esplora_address: config.esplora_address,
         server_access_token: None,
         network: config.network,
+        bitcoind,
     };
     ark::save_ark_config(&app_handle, &cfg)?;
 
@@ -1144,6 +1340,42 @@ pub async fn send_ark_onchain_command(
         guard.as_ref().cloned().ok_or("Wallet not unlocked")?
     };
     service.send_onchain(address, amount_sats).await
+}
+
+/// Status of the automatic Ark maintenance (refresh, Lightning claims, exits).
+#[command]
+pub fn get_ark_maintenance_status_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::maintenance::MaintenanceStatus, String> {
+    let guard = state.ark.lock().map_err(|e| e.to_string())?;
+    let service = guard.as_ref().ok_or("Wallet not unlocked")?;
+    Ok(service.maintenance_status())
+}
+
+/// Estimated on-chain cost of a unilateral exit of the whole Ark balance, to
+/// show before the user confirms the exit.
+#[command]
+pub async fn estimate_ark_exit_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::service::ExitCostEstimate, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.estimate_exit().await
+}
+
+/// Board `amount_sats` from the on-chain wallet into Ark. Returns the funding txid.
+#[command]
+pub async fn board_onchain_command(
+    state: State<'_, WalletState>,
+    amount_sats: u64,
+) -> Result<String, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.board_from_onchain(amount_sats).await
 }
 
 #[command]
@@ -1260,6 +1492,61 @@ pub fn get_tapd_defaults() -> Result<TapdDefaults, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_drops_keys_and_services() {
+        let dir = std::env::temp_dir().join(format!(
+            "ozark-lock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = WalletState::new(dir.clone());
+        let mnemonic =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let db = dir.join("ozark-onchain.db");
+        let w = onchain::create_wallet(mnemonic, None, Network::Signet, &db).unwrap();
+        *state.onchain.lock().unwrap() = Some(Arc::new(tokio::sync::Mutex::new(w)));
+        *state.onchain_db_path.lock().unwrap() = Some(db);
+        *state.nostr.lock().unwrap() =
+            Some(crate::market::identity::keys_from_mnemonic(mnemonic).unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let task = tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            });
+            state.bg_tasks.lock().unwrap().push(task);
+            drop_unlocked_state(&state).await;
+        });
+        assert!(state.onchain.lock().unwrap().is_none());
+        assert!(state.onchain_db_path.lock().unwrap().is_none());
+        assert!(state.nostr.lock().unwrap().is_none());
+        assert!(state.ark.lock().unwrap().is_none());
+        assert!(state.bg_tasks.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lightning_payment_must_match_confirmed_amount() {
+        assert_eq!(
+            check_lightning_confirmation(Some(1_000), None, 1_000),
+            Ok(1_000)
+        );
+        assert_eq!(check_lightning_confirmation(None, Some(500), 500), Ok(500));
+        // Shown 100 sat, invoice asks 500 000: refused.
+        assert!(check_lightning_confirmation(Some(500_000), None, 100).is_err());
+        // User amount overriding the invoice amount: refused.
+        assert!(check_lightning_confirmation(Some(1_000), Some(2_000), 2_000).is_err());
+        // No amount anywhere, or zero: refused.
+        assert!(check_lightning_confirmation(None, None, 0).is_err());
+        assert!(check_lightning_confirmation(None, Some(0), 0).is_err());
+    }
 
     #[test]
     fn test_parse_network() {

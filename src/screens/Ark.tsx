@@ -20,7 +20,10 @@ import { scanQrCode } from "../lib/scan";
 import { QRImage } from "../components/QRImage";
 import { useNotification } from "../contexts/NotificationContext";
 import { useI18n } from "../i18n/I18nContext";
-import { ConfirmModal } from "../components/ConfirmModal";
+import { ConfirmModal, type ConfirmDetail } from "../components/ConfirmModal";
+import { SovereigntyGauge } from "../components/SovereigntyGauge";
+import { fmtSats, networkLabel } from "../lib/sendSummary";
+import { fill } from "../i18n/strings";
 import { PasswordPrompt } from "../components/PasswordPrompt";
 
 interface ArkProps {
@@ -48,6 +51,48 @@ interface ExitStatus {
   total_sats: number;
   claimable_sats: number;
   exits: ExitSummary[];
+  awaiting_cpfp: number;
+  onchain_confirmed_sats: number;
+  claimable_at_height?: number | null;
+}
+
+interface ExitCostEstimate {
+  vtxo_count: number;
+  exit_amount_sats: number;
+  broadcast_fee_sats: number;
+  claim_fee_sats: number;
+  total_fee_sats: number;
+  net_recovered_sats: number;
+  txs_to_broadcast: number;
+  fee_rate_sat_vb: number;
+  onchain_confirmed_sats: number;
+  onchain_shortfall_sats: number;
+  bark_total_fee_sats: number;
+  ozark_total_fee_sats: number | null;
+}
+
+interface ArkBalanceDetails {
+  spendable_sats: number;
+  needs_refresh_sats: number;
+  pending_in_round_sats: number;
+  pending_lightning_send_sats: number;
+  claimable_lightning_receive_sats: number;
+  pending_arkoor_send_sats: number;
+  pending_board_sats: number;
+  pending_offboard_sats: number;
+  pending_exit_sats: number;
+  pending_sats: number;
+  total_sats: number;
+}
+
+interface MaintenanceStatus {
+  running: boolean;
+  passes: number;
+  last_run_at?: number | null;
+  vtxos_to_refresh: number;
+  refreshed: boolean;
+  pending_exits: boolean;
+  last_errors: string[];
 }
 
 interface VtxoInfo {
@@ -60,12 +105,14 @@ export function Ark({ onBack }: ArkProps) {
   const { t } = useI18n();
   const { notify } = useNotification();
   const [balance, setBalance] = useState(0);
+  const [details, setDetails] = useState<ArkBalanceDetails | null>(null);
   const [address, setAddress] = useState("");
   const [arkadeAddress, setArkadeAddress] = useState("");
   const [sendAddress, setSendAddress] = useState("");
   const [sendAmount, setSendAmount] = useState("");
   const [sendResult, setSendResult] = useState("");
-  const [boardAddress, setBoardAddress] = useState("");
+  const [boardAmount, setBoardAmount] = useState("");
+  const [boardResult, setBoardResult] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -92,6 +139,9 @@ export function Ark({ onBack }: ArkProps) {
   const [exitStatus, setExitStatus] = useState<ExitStatus | null>(null);
   const [vtxos, setVtxos] = useState<VtxoInfo[]>([]);
   const [tipHeight, setTipHeight] = useState<number | null>(null);
+  // Bumped after each Ark sync so the sovereignty gauge recomputes.
+  const [gaugeKey, setGaugeKey] = useState(0);
+  const [maintenance, setMaintenance] = useState<MaintenanceStatus | null>(null);
   const [drainAddress, setDrainAddress] = useState("");
   const [exitResult, setExitResult] = useState("");
 
@@ -100,6 +150,8 @@ export function Ark({ onBack }: ArkProps) {
     open: boolean;
     title: string;
     message: string;
+    details?: ConfirmDetail[];
+    variant?: "primary" | "danger";
     onConfirm: () => void;
   }>({ open: false, title: "", message: "", onConfirm: () => {} });
   const [passwordPromptOpen, setPasswordPromptOpen] = useState(false);
@@ -132,8 +184,11 @@ export function Ark({ onBack }: ArkProps) {
 
   async function fetchBalance() {
     try {
-      const sats = await invoke<number>("get_ark_balance_command");
-      setBalance(sats);
+      // Bark's full balance: total, spendable, and funds held by operations
+      // in progress (round, Lightning, board, offboard, exit).
+      const d = await invoke<ArkBalanceDetails>("get_ark_balance_details_command");
+      setDetails(d);
+      setBalance(d.total_sats);
     } catch (e) {
       console.error("Ark balance error:", e);
     }
@@ -147,6 +202,8 @@ export function Ark({ onBack }: ArkProps) {
     try {
       await invoke("sync_ark_wallet_command");
       await fetchBalance();
+      setMaintenance(await invoke<MaintenanceStatus>("get_ark_maintenance_status_command"));
+      setGaugeKey((k) => k + 1);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -155,18 +212,34 @@ export function Ark({ onBack }: ArkProps) {
     }
   }
 
-  async function fetchBoardAddress() {
-    setLoading(true);
-    setError("");
-    try {
-      const addr = await invoke<string>("get_board_funding_address");
-      setBoardAddress(addr);
-      notify("Adresse de board créée", "success");
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
+  // Bark 0.9 boards from the on-chain wallet (the bare funding address of
+  // Bark 0.2 was unsafe and has been removed).
+  function boardOnchain() {
+    const amount = Number(boardAmount);
+    if (!Number.isInteger(amount) || amount <= 0) {
+      setError("Montant invalide");
+      return;
     }
+    setConfirm({
+      open: true,
+      title: "Board on-chain → ARK",
+      message: `Envoyer ${amount.toLocaleString()} sats du portefeuille on-chain vers ARK (plus les frais de transaction) ?`,
+      onConfirm: async () => {
+        setLoading(true);
+        setError("");
+        setBoardResult("");
+        try {
+          const txid = await invoke<string>("board_onchain_command", { amountSats: amount });
+          setBoardResult(txid);
+          setBoardAmount("");
+          notify("Board lancé", "success");
+        } catch (e) {
+          setError(String(e));
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
   }
 
   async function loadConfig() {
@@ -278,11 +351,44 @@ export function Ark({ onBack }: ArkProps) {
     });
   }
 
-  function startExit() {
+  async function startExit() {
+    // Show the on-chain cost before anything is broadcast.
+    setLoading(true);
+    setError("");
+    let est: ExitCostEstimate;
+    try {
+      est = await invoke<ExitCostEstimate>("estimate_ark_exit_command");
+    } catch (e) {
+      setError(String(e));
+      setLoading(false);
+      return;
+    }
+    setLoading(false);
+    const fmt = (n: number) => n.toLocaleString();
+    const lines = [
+      t("ark.exitHint"),
+      "",
+      `VTXOs : ${est.vtxo_count} · montant : ${fmt(est.exit_amount_sats)} sats`,
+      `Frais de diffusion (CPFP, payés maintenant depuis l'on-chain) : ~${fmt(est.broadcast_fee_sats)} sats (${est.txs_to_broadcast} tx, ${est.fee_rate_sat_vb} sat/vB)`,
+      `Frais de récupération (déduits du montant) : ~${fmt(est.claim_fee_sats)} sats`,
+      `Récupéré au final : ~${fmt(est.net_recovered_sats)} sats`,
+      fill(t("gauge.exitCompare"), {
+        local: est.ozark_total_fee_sats === null ? t("gauge.barkUnavailable") : `${fmt(est.ozark_total_fee_sats)} sat`,
+        bark: `${fmt(est.bark_total_fee_sats)} sat`,
+      }),
+    ];
+    if (est.onchain_shortfall_sats > 0) {
+      lines.push(
+        `⚠ Solde on-chain confirmé insuffisant : ${fmt(est.onchain_confirmed_sats)} sats, il manque ~${fmt(est.onchain_shortfall_sats)} sats. La sortie restera bloquée jusqu'à ce que ces fonds soient confirmés.`,
+      );
+    }
+    if (est.net_recovered_sats <= 0) {
+      lines.push("⚠ Les frais dépassent le montant : cette sortie coûte plus qu'elle ne rapporte.");
+    }
     setConfirm({
       open: true,
       title: t("ark.exitTitle"),
-      message: t("ark.exitHint"),
+      message: lines.join("\n"),
       onConfirm: async () => {
         setLoading(true);
         setError("");
@@ -319,14 +425,13 @@ export function Ark({ onBack }: ArkProps) {
       console.error("list vtxos error:", e);
     }
     // Current chain tip so we can turn absolute expiry heights into "in ~N days".
+    // Read from Bark's chain source for the configured network (not mainnet
+    // mempool.space, which was wrong on signet/regtest and bypassed Tor).
     try {
-      const res = await fetch("https://mempool.space/api/blocks/tip/height");
-      if (res.ok) {
-        const h = parseInt(await res.text(), 10);
-        if (!Number.isNaN(h)) setTipHeight(h);
-      }
+      const info = await invoke<{ tip_height?: number | null }>("get_ark_chain_info_command");
+      if (info.tip_height != null) setTipHeight(info.tip_height);
     } catch {
-      // offline — no blocks-left estimate, still show expiry heights
+      // chain source unreachable — no blocks-left estimate, still show expiry heights
     }
   }
 
@@ -344,11 +449,12 @@ export function Ark({ onBack }: ArkProps) {
   }
 
   function drainExits() {
-    if (!drainAddress || !exitStatus || exitStatus.claimable_sats === 0) return;
+    if (!exitStatus || exitStatus.claimable_sats === 0) return;
+    const dest = drainAddress || "votre portefeuille on-chain OZark";
     setConfirm({
       open: true,
       title: "Claim des exits",
-      message: `Claim ${exitStatus.claimable_sats.toLocaleString()} sats vers ${drainAddress} ?`,
+      message: `Claim ${exitStatus.claimable_sats.toLocaleString()} sats vers ${dest} ?`,
       onConfirm: async () => {
         setLoading(true);
         setError("");
@@ -370,19 +476,55 @@ export function Ark({ onBack }: ArkProps) {
     });
   }
 
+  // Mandatory summary (destination, amount, Bark's fee, network) before sending.
   async function sendArk() {
     if (!sendAddress || !sendAmount) return;
     const amount = Number(sendAmount);
     if (!Number.isInteger(amount) || amount <= 0) {
-      setError("Montant invalide");
+      setError(t("review.invalidAmount"));
       return;
     }
+    const address = sendAddress.trim();
+    setError("");
+    let feeLine = t("review.unknownFee");
+    let totalLine = "";
+    try {
+      const est = await invoke<{ fee_sats: number; total_sats: number }>("estimate_ark_send_fee", {
+        kind: "ark",
+        amountSats: amount,
+      });
+      feeLine = fill(t("review.barkEstimate"), { fee: fmtSats(est.fee_sats) });
+      totalLine = fmtSats(est.total_sats);
+    } catch (e) {
+      console.error("fee estimate error:", e);
+    }
+    const details: ConfirmDetail[] = [
+      { label: t("review.destination"), value: address, mono: true },
+      { label: t("review.amount"), value: fmtSats(amount) },
+      { label: t("review.fee"), value: feeLine },
+    ];
+    if (totalLine) details.push({ label: t("review.total"), value: totalLine });
+    details.push({
+      label: t("review.network"),
+      value: fill(t("review.arkOn"), { network: networkLabel(t, config.network) }),
+    });
+    setConfirm({
+      open: true,
+      title: t("review.arkTitle"),
+      message: t("review.arkMessage"),
+      details,
+      variant: "primary",
+      onConfirm: () => doSendArk(address, amount),
+    });
+  }
+
+  async function doSendArk(address: string, amount: number) {
     setLoading(true);
     setError("");
     setSendResult("");
     try {
       const result = await invoke<string>("send_ark_payment", {
-        address: sendAddress,
+        address,
         amountSats: amount,
       });
       setSendResult(result);
@@ -499,6 +641,28 @@ export function Ark({ onBack }: ArkProps) {
           {vbtc} vBTC
         </div>
         <div className="text-secondary">{balance.toLocaleString()} sats</div>
+        {details && details.total_sats !== details.spendable_sats && (
+          <div className="text-muted" style={{ fontSize: "12px", marginTop: "6px", lineHeight: 1.6 }}>
+            Dépensable : {details.spendable_sats.toLocaleString()} sats
+            {[
+              ["À rafraîchir", details.needs_refresh_sats],
+              ["En tour", details.pending_in_round_sats],
+              ["Envoi Lightning en cours", details.pending_lightning_send_sats],
+              ["Réception Lightning à encaisser", details.claimable_lightning_receive_sats],
+              ["Envoi Ark en cours", details.pending_arkoor_send_sats],
+              ["Board en attente", details.pending_board_sats],
+              ["Offboard en cours", details.pending_offboard_sats],
+              ["Sortie en cours", details.pending_exit_sats],
+            ]
+              .filter(([, v]) => (v as number) > 0)
+              .map(([label, v]) => (
+                <span key={label as string}>
+                  {" · "}
+                  {label} : {(v as number).toLocaleString()}
+                </span>
+              ))}
+          </div>
+        )}
         <div style={{ display: "flex", gap: "10px", marginTop: "12px", flexWrap: "wrap" }}>
           <button className="btn btn-ghost" onClick={syncArk} disabled={syncing}>
             {syncing ? <span className="spinner" /> : <RefreshCw size={16} />}
@@ -508,7 +672,21 @@ export function Ark({ onBack }: ArkProps) {
             <Shield size={16} /> Refresh VTXOs
           </button>
         </div>
+        {maintenance && (
+          <div className="text-muted" style={{ fontSize: "11px", marginTop: "10px" }}>
+            Maintenance auto (refresh, réceptions Lightning, sorties) :{" "}
+            {maintenance.running
+              ? "en cours…"
+              : maintenance.last_run_at
+                ? `dernière passe ${new Date(maintenance.last_run_at * 1000).toLocaleTimeString()}`
+                : "en attente"}
+            {maintenance.vtxos_to_refresh > 0 && ` · ${maintenance.vtxos_to_refresh} VTXO(s) à rafraîchir`}
+            {maintenance.last_errors.length > 0 && ` · ⚠ ${maintenance.last_errors.join(" ; ")}`}
+          </div>
+        )}
       </motion.div>
+
+      <SovereigntyGauge reloadKey={gaugeKey} />
 
       {vtxos.length > 0 &&
         (() => {
@@ -768,40 +946,26 @@ export function Ark({ onBack }: ArkProps) {
           Board on-chain → ARK
         </div>
         <p className="text-muted" style={{ fontSize: "12px", marginBottom: "12px" }}>
-          Envoyez des bitcoins on-chain à cette adresse pour les boarder dans ARK.
+          Déplace des fonds de votre portefeuille on-chain OZark vers ARK (fonds confirmés requis).
         </p>
-        <div
-          style={{
-            padding: "12px",
-            background: "rgba(0,0,0,0.2)",
-            borderRadius: "10px",
-            border: "1px solid var(--border)",
-            wordBreak: "break-all",
-            marginBottom: "12px",
-            display: "flex",
-            alignItems: "center",
-            gap: "10px",
-          }}
-        >
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px", flex: 1 }}>
-            {boardAddress || "Chargement..."}
-          </span>
-          <button
-            className="btn btn-ghost"
-            onClick={() => {
-              if (!boardAddress) return;
-              navigator.clipboard.writeText(boardAddress);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            }}
-            disabled={!boardAddress}
-          >
-            {copied ? <Check size={16} /> : <Copy size={16} />}
+        <div style={{ display: "flex", gap: "10px" }}>
+          <input
+            className="input"
+            type="number"
+            placeholder="Montant (sats)"
+            value={boardAmount}
+            onChange={(e) => setBoardAmount(e.target.value)}
+            style={{ flex: 1 }}
+          />
+          <button className="btn btn-secondary" onClick={boardOnchain} disabled={loading || !boardAmount}>
+            <Anchor size={16} /> Board
           </button>
         </div>
-        <button className="btn btn-secondary" onClick={fetchBoardAddress} disabled={loading}>
-          <RefreshCw size={16} /> Nouvelle adresse de board
-        </button>
+        {boardResult && (
+          <div className="text-muted" style={{ marginTop: "12px", fontSize: "12px", wordBreak: "break-all" }}>
+            TXID: {boardResult}
+          </div>
+        )}
       </motion.div>
 
       <motion.div
@@ -907,7 +1071,14 @@ export function Ark({ onBack }: ArkProps) {
             <div className="text-muted" style={{ fontSize: "12px", marginBottom: "8px" }}>
               Total: {exitStatus.total_sats.toLocaleString()} sats · Claimable: {exitStatus.claimable_sats.toLocaleString()} sats
               {exitStatus.pending_sats !== undefined && ` · En attente: ${exitStatus.pending_sats.toLocaleString()} sats`}
+              {exitStatus.claimable_at_height != null && ` · Récupérable au bloc ${exitStatus.claimable_at_height.toLocaleString()}`}
             </div>
+            {exitStatus.awaiting_cpfp > 0 && (
+              <div className="error" style={{ fontSize: "12px", marginBottom: "8px" }}>
+                {exitStatus.awaiting_cpfp} transaction(s) de sortie attendent leurs frais (CPFP). Solde on-chain confirmé :{" "}
+                {exitStatus.onchain_confirmed_sats.toLocaleString()} sats. Alimentez le portefeuille on-chain puis actualisez.
+              </div>
+            )}
             {exitStatus.exits.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 {exitStatus.exits.map((ex) => (
@@ -935,7 +1106,7 @@ export function Ark({ onBack }: ArkProps) {
         <div style={{ display: "flex", gap: "10px" }}>
           <input
             className="input"
-            placeholder="Adresse de réception on-chain"
+            placeholder="Adresse on-chain (vide = portefeuille OZark)"
             value={drainAddress}
             onChange={(e) => setDrainAddress(e.target.value)}
             style={{ flex: 1 }}
@@ -943,7 +1114,7 @@ export function Ark({ onBack }: ArkProps) {
           <button
             className="btn btn-primary"
             onClick={drainExits}
-            disabled={loading || !drainAddress || !exitStatus || exitStatus.claimable_sats === 0}
+            disabled={loading || !exitStatus || exitStatus.claimable_sats === 0}
           >
             Claim
           </button>
@@ -971,7 +1142,8 @@ export function Ark({ onBack }: ArkProps) {
         open={confirm.open}
         title={confirm.title}
         message={confirm.message}
-        confirmVariant="danger"
+        details={confirm.details}
+        confirmVariant={confirm.variant ?? "danger"}
         onConfirm={() => {
           setConfirm((c) => ({ ...c, open: false }));
           confirm.onConfirm();

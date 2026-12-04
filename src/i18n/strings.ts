@@ -30,6 +30,7 @@ export const translations = {
       signet: "Signet",
       testnet: "Testnet",
       bitcoin: "Bitcoin mainnet",
+      regtest: "Regtest",
     },
 
     // Dashboard
@@ -299,6 +300,143 @@ export const translations = {
       exitsClaimed: "Exits claimés",
       walletSynced: "Wallet synchronisé",
     },
+
+    // Wallet creation
+    create: {
+      noSeed: "Aucune seed générée. Revenez à l'étape précédente.",
+    },
+
+    lock: {
+      failed: "Le verrouillage a échoué :",
+    },
+
+    // Gateway (custodial shared account)
+    gateway: {
+      button: "Compte partagé",
+      title: "Compte partagé (gardé par un tiers)",
+      custodyWarning:
+        "Ce n'est pas de l'auto-garde. Les actifs Taproot et les sats de cet écran sont détenus par l'opérateur de la passerelle, sur son nœud. Ton solde n'est qu'une ligne dans son grand livre : il peut déplacer, bloquer ou perdre ces fonds, et ta seed OZark ne permet pas de les récupérer sans lui. N'y laisse que ce que tu acceptes de lui confier.",
+      authNote:
+        "L'app signe chaque requête avec ta clé Nostr (NIP-98) : cela t'identifie auprès de l'opérateur, mais ne protège pas tes fonds contre lui.",
+    },
+
+    // Marketplace
+    market: {
+      remoteFrozenTitle: "Achat et vente à distance désactivés",
+      remoteFrozenBody:
+        "Le règlement avec un desk distant n'est pas sûr dans cette version : le montant de la facture n'était pas comparé au devis, n'importe quel compte Nostr pouvait répondre à la place du desk, et la preuve de paiement était invalide. Pour ne jamais envoyer de sats par erreur, OZark ne paie plus aucune facture de desk distant. Le prix et l'historique restent consultables.",
+    },
+
+    // Sovereignty gauge and exit drill (Ark screen)
+    gauge: {
+      title: "Jauge de souveraineté",
+      share: "{pct} récupérable seul",
+      shareHint: "Part du solde Ark que tu peux sortir on-chain sans l'opérateur, dans les temps et pour moins de 5 % de frais.",
+      empty: "Aucun VTXO : rien à sortir.",
+      loadError: "Jauge indisponible :",
+      refresh: "Recalculer",
+      states: {
+        Sovereign: "Récupérable seul",
+        PendingRefresh: "En attente de rafraîchissement",
+        BelowExitFloor: "Sous le plancher de sortie",
+        ExpiringSoon: "Proche de l'expiration",
+        Expired: "Expiré",
+      },
+      exitCost: "Sortie complète ≈ {cost} aux frais actuels ({rate} sat/vB)",
+      exitCompare: "Calcul OZark (tailles mesurées) {local} · estimation Bark {bark} : le plus élevé est affiché.",
+      barkUnavailable: "indisponible",
+      barkFarBelow: "⚠ L'estimation de Bark est très inférieure au calcul OZark : elle sous-estime probablement le coût réel.",
+      floor: "Plancher de sortie : {floor} (en dessous, sortir coûte plus de 5 % du montant)",
+      funding: "Frais à avancer depuis l'on-chain (confirmé) : {needed} requis · {have} disponibles",
+      fundingShort: "⚠ Solde on-chain confirmé insuffisant pour payer une sortie maintenant.",
+      tip: "Hauteur {tip}",
+      exiting: "{n} VTXO déjà en sortie, hors jauge.",
+      details: "Détail par VTXO",
+      costOf: "sortie {cost} ({pct} du montant)",
+      blocksLeft: "{n} blocs avant expiration",
+      outOfRound: "reçu hors tour",
+      drillAll: "Exercice de sortie (à blanc)",
+      drillOne: "Exercice",
+      drillRunning: "Exercice en cours…",
+      drillNothing: "Rien n'a été signé ni diffusé : l'exercice vérifie la chaîne pré-signée et chiffre la sortie.",
+      drillVerified: "Chaîne vérifiée",
+      drillBroken: "Chaîne incomplète ou invalide",
+      drillUnverifiable: "Non vérifiable",
+      drillCost: "Coût affiché {shown} · OZark {local} · Bark {bark}",
+      drillFunding: "Financement : {state}",
+      fundable: "fonds on-chain suffisants",
+      notFundable: "fonds on-chain insuffisants",
+      drillAt: "Exercice du {date}, hauteur {tip}",
+      issues: {
+        MissingWitnesses: "signatures manquantes dans la chaîne",
+        NonStandard: "transaction non standard (refusée au relais)",
+        MissingFeeAnchor: "ancre de frais absente",
+        AnchorNotFound: "transaction d'ancrage introuvable sur la chaîne",
+        ChainLengthMismatch: "longueur de chaîne incohérente ({listed} tx pour une profondeur de {depth})",
+        ValidationFailed: "validation échouée : {msg}",
+        ValidationNotRun: "validation non exécutée : {msg}",
+        InsufficientOnchainFunds: "fonds on-chain insuffisants : {needed} requis, {have} disponibles",
+      },
+    },
+
+    // Mandatory send summaries (ConfirmModal details)
+    review: {
+      destination: "Destination",
+      recipient: "Destinataire",
+      amount: "Montant",
+      fee: "Frais",
+      total: "Total débité",
+      network: "Réseau",
+      feeRateNow: "Taux du moment",
+      description: "Description",
+      none: "(aucune)",
+      validity: "Validité",
+      validityValue: "{min} min après création",
+      asset: "Actif",
+      assetAmount: "Quantité",
+      feeRate: "Taux de frais",
+      unknownFee: "inconnus (estimation indisponible)",
+      barkEstimate: "{fee} (estimation Bark)",
+      feeAtRate: "{fee} ({rate} sat/vB)",
+      rates: "rapide {fast} · normal {regular} · lent {slow} sat/vB",
+      lightningOn: "Lightning · {network}",
+      arkOn: "Ark · {network}",
+      invalidAmount: "Montant invalide (sats entiers)",
+      invalidFeeRate: "Taux de frais invalide (sat/vB entiers)",
+      feeRateTooHigh: "Taux de frais refusé : {rate} sat/vB dépasse le plafond de {max} sat/vB (faute de frappe ?)",
+      highFee: "⚠ Frais élevés : {detail}. Vérifie le taux : une faute de frappe peut coûter cher.",
+      highFeeRate: "{rate} sat/vB",
+      highFeeAck: "J'ai vérifié et j'accepte ces frais élevés",
+      onchainTitle: "Confirmer l'envoi on-chain",
+      onchainMessage: "Vérifie chaque ligne : une transaction Bitcoin diffusée ne peut pas être annulée.",
+      onchainConfirm: "Signer et envoyer",
+      lnTitle: "Confirmer le paiement Lightning",
+      lnMessage: "Vérifie le montant et le destinataire : un paiement Lightning ne peut pas être annulé.",
+      lnConfirm: "Payer",
+      lnExpired: "Facture expirée : rien n'a été payé.",
+      lnWrongNetwork: "Facture pour {invoice}, portefeuille sur {wallet} : paiement refusé.",
+      lnAmountOverride: "La facture demande {invoice} ; le montant personnalisé ({custom}) ne peut pas la remplacer.",
+      lnNoAmount: "Facture sans montant : indique le montant à payer.",
+      arkTitle: "Confirmer l'envoi Ark",
+      arkMessage: "Vérifie l'adresse et le montant : un paiement Ark ne peut pas être annulé.",
+      tapTitle: "Confirmer l'envoi d'actif Taproot",
+      tapMessage: "Le montant et l'actif sont ceux encodés dans l'adresse. Les frais d'ancrage on-chain sont payés par votre nœud tapd.",
+      tapAnchorFee: "{rate} sat/vB (ancrage on-chain, montant fixé par tapd)",
+      tapLnTitle: "Confirmer le paiement Lightning en actif",
+      tapLnMessage: "Le paiement part du canal d'actif de votre nœud tapd et ne peut pas être annulé.",
+      satValue: "Valeur en sats",
+      unknownNetwork: "inconnu",
+      gwCustody: "Fonds gardés par l'opérateur de la passerelle : c'est lui qui exécute l'opération.",
+      gwSendTitle: "Confirmer l'envoi depuis la passerelle",
+      gwSendAmount: "celui encodé dans l'adresse Taproot",
+      gwSendFee: "{total} (réseau {network} + marge {margin})",
+      gwFeeUnknown: "fixés par la passerelle (devis indisponible)",
+      gwBurnTitle: "Confirmer le brûlage",
+      gwBurnMessage: "Brûler détruit définitivement ces unités. Action irréversible.",
+      gwTransferTitle: "Confirmer le transfert interne",
+      gwTransferFee: "aucuns (écriture dans le grand livre de l'opérateur)",
+      gwLnTitle: "Confirmer le paiement Lightning via la passerelle",
+    },
   },
   en: {
     appName: "OZark Wallet",
@@ -329,6 +467,7 @@ export const translations = {
       signet: "Signet",
       testnet: "Testnet",
       bitcoin: "Bitcoin mainnet",
+      regtest: "Regtest",
     },
 
     // Dashboard
@@ -598,10 +737,152 @@ export const translations = {
       exitsClaimed: "Exits claimed",
       walletSynced: "Wallet synced",
     },
+
+    // Wallet creation
+    create: {
+      noSeed: "No seed generated. Go back to the previous step.",
+    },
+
+    lock: {
+      failed: "Locking failed:",
+    },
+
+    // Gateway (custodial shared account)
+    gateway: {
+      button: "Shared account",
+      title: "Shared account (held by a third party)",
+      custodyWarning:
+        "This is not self-custody. The Taproot assets and sats on this screen are held by the gateway operator, on their node. Your balance is only a line in their ledger: they can move, freeze or lose these funds, and your OZark seed cannot recover them without the operator. Only keep here what you accept to entrust to them.",
+      authNote:
+        "The app signs every request with your Nostr key (NIP-98): this identifies you to the operator, but does not protect your funds from them.",
+    },
+
+    // Marketplace
+    market: {
+      remoteFrozenTitle: "Remote buying and selling disabled",
+      remoteFrozenBody:
+        "Settlement with a remote desk is not safe in this version: the invoice amount was not checked against the quote, any Nostr account could answer in the desk's place, and the payment proof was invalid. So that sats are never sent by mistake, OZark no longer pays any remote desk invoice. Price and history remain visible.",
+    },
+
+    // Sovereignty gauge and exit drill (Ark screen)
+    gauge: {
+      title: "Sovereignty gauge",
+      share: "{pct} recoverable alone",
+      shareHint: "Share of the Ark balance you can take on-chain without the operator, in time and for less than 5 % in fees.",
+      empty: "No VTXO: nothing to exit.",
+      loadError: "Gauge unavailable:",
+      refresh: "Recompute",
+      states: {
+        Sovereign: "Recoverable alone",
+        PendingRefresh: "Waiting for refresh",
+        BelowExitFloor: "Below the exit floor",
+        ExpiringSoon: "Close to expiry",
+        Expired: "Expired",
+      },
+      exitCost: "Full exit ≈ {cost} at current fees ({rate} sat/vB)",
+      exitCompare: "OZark (measured sizes) {local} · Bark estimate {bark}: the higher one is shown.",
+      barkUnavailable: "unavailable",
+      barkFarBelow: "⚠ Bark's estimate is far below OZark's: it probably underestimates the real cost.",
+      floor: "Exit floor: {floor} (below it, exiting costs more than 5 % of the amount)",
+      funding: "Fees to advance from on-chain (confirmed): {needed} needed · {have} available",
+      fundingShort: "⚠ Confirmed on-chain balance too low to pay for an exit now.",
+      tip: "Height {tip}",
+      exiting: "{n} VTXO already exiting, left out of the gauge.",
+      details: "Per-VTXO details",
+      costOf: "exit {cost} ({pct} of the amount)",
+      blocksLeft: "{n} blocks to expiry",
+      outOfRound: "received out of round",
+      drillAll: "Exit drill (dry run)",
+      drillOne: "Drill",
+      drillRunning: "Drill running…",
+      drillNothing: "Nothing was signed or broadcast: the drill checks the pre-signed chain and prices the exit.",
+      drillVerified: "Chain verified",
+      drillBroken: "Chain incomplete or invalid",
+      drillUnverifiable: "Not verifiable",
+      drillCost: "Shown cost {shown} · OZark {local} · Bark {bark}",
+      drillFunding: "Funding: {state}",
+      fundable: "enough on-chain funds",
+      notFundable: "not enough on-chain funds",
+      drillAt: "Drill of {date}, height {tip}",
+      issues: {
+        MissingWitnesses: "missing signatures in the chain",
+        NonStandard: "non-standard transaction (refused by relays)",
+        MissingFeeAnchor: "missing fee anchor",
+        AnchorNotFound: "anchor transaction not found on chain",
+        ChainLengthMismatch: "inconsistent chain length ({listed} txs for a depth of {depth})",
+        ValidationFailed: "validation failed: {msg}",
+        ValidationNotRun: "validation not run: {msg}",
+        InsufficientOnchainFunds: "not enough on-chain funds: {needed} needed, {have} available",
+      },
+    },
+
+    // Mandatory send summaries (ConfirmModal details)
+    review: {
+      destination: "Destination",
+      recipient: "Recipient",
+      amount: "Amount",
+      fee: "Fee",
+      total: "Total debited",
+      network: "Network",
+      feeRateNow: "Current rates",
+      description: "Description",
+      none: "(none)",
+      validity: "Valid for",
+      validityValue: "{min} min after creation",
+      asset: "Asset",
+      assetAmount: "Quantity",
+      feeRate: "Fee rate",
+      unknownFee: "unknown (estimate unavailable)",
+      barkEstimate: "{fee} (Bark estimate)",
+      feeAtRate: "{fee} ({rate} sat/vB)",
+      rates: "fast {fast} · normal {regular} · slow {slow} sat/vB",
+      lightningOn: "Lightning · {network}",
+      arkOn: "Ark · {network}",
+      invalidAmount: "Invalid amount (whole sats)",
+      invalidFeeRate: "Invalid fee rate (whole sat/vB)",
+      feeRateTooHigh: "Fee rate refused: {rate} sat/vB is above the {max} sat/vB cap (typo?)",
+      highFee: "⚠ High fee: {detail}. Check the rate: a typo can be expensive.",
+      highFeeRate: "{rate} sat/vB",
+      highFeeAck: "I checked and accept this high fee",
+      onchainTitle: "Confirm on-chain send",
+      onchainMessage: "Check every line: a broadcast Bitcoin transaction cannot be undone.",
+      onchainConfirm: "Sign and send",
+      lnTitle: "Confirm Lightning payment",
+      lnMessage: "Check the amount and recipient: a Lightning payment cannot be undone.",
+      lnConfirm: "Pay",
+      lnExpired: "Invoice expired: nothing was paid.",
+      lnWrongNetwork: "Invoice for {invoice}, wallet on {wallet}: payment refused.",
+      lnAmountOverride: "The invoice asks for {invoice}; the custom amount ({custom}) cannot override it.",
+      lnNoAmount: "Invoice without an amount: enter the amount to pay.",
+      arkTitle: "Confirm Ark send",
+      arkMessage: "Check the address and amount: an Ark payment cannot be undone.",
+      tapTitle: "Confirm Taproot asset send",
+      tapMessage: "The amount and asset are the ones encoded in the address. On-chain anchoring fees are paid by your tapd node.",
+      tapAnchorFee: "{rate} sat/vB (on-chain anchor, amount set by tapd)",
+      tapLnTitle: "Confirm Lightning asset payment",
+      tapLnMessage: "The payment leaves your tapd node's asset channel and cannot be undone.",
+      satValue: "Value in sats",
+      unknownNetwork: "unknown",
+      gwCustody: "Funds held by the gateway operator: the operator carries out this operation.",
+      gwSendTitle: "Confirm send from the gateway",
+      gwSendAmount: "the one encoded in the Taproot address",
+      gwSendFee: "{total} (network {network} + margin {margin})",
+      gwFeeUnknown: "set by the gateway (quote unavailable)",
+      gwBurnTitle: "Confirm burn",
+      gwBurnMessage: "Burning permanently destroys these units. This cannot be undone.",
+      gwTransferTitle: "Confirm internal transfer",
+      gwTransferFee: "none (entry in the operator's ledger)",
+      gwLnTitle: "Confirm Lightning payment via the gateway",
+    },
   },
 } as const;
 
 export type Translations = typeof translations;
+
+/** Replace `{name}` placeholders in a translated string. */
+export function fill(template: string, vars: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
+}
 
 export function t(lang: Lang, key: string): string {
   const keys = key.split(".");

@@ -16,6 +16,10 @@ import {
   ScanLine,
 } from "lucide-react";
 import { useNotification } from "../contexts/NotificationContext";
+import { useI18n } from "../i18n/I18nContext";
+import { fill } from "../i18n/strings";
+import { ConfirmModal, type ConfirmDetail } from "../components/ConfirmModal";
+import { fmtSats, networkLabel, MAX_FEE_RATE_SAT_VB, HIGH_FEE_RATE_SAT_VB } from "../lib/sendSummary";
 import { QRImage } from "../components/QRImage";
 import { scanQrCode } from "../lib/scan";
 
@@ -167,6 +171,20 @@ function kindLabel(kind: string): string {
 
 export function Gateway({ onBack }: GatewayProps) {
   const { notify } = useNotification();
+  const { t } = useI18n();
+  // Mandatory summary before any operation that moves funds held by the gateway.
+  const [review, setReview] = useState<{
+    title: string;
+    message: string;
+    details: ConfirmDetail[];
+    warning?: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
+  const gwNetwork = (): ConfirmDetail => ({
+    label: t("review.network"),
+    value: nodeInfo ? networkLabel(t, nodeInfo.network) : t("review.unknownNetwork"),
+  });
 
   const [url, setUrl] = useState("");
   const [savedUrl, setSavedUrl] = useState("");
@@ -402,11 +420,42 @@ export function Gateway({ onBack }: GatewayProps) {
   const doLnPay = async () => {
     if (!lnPayReq.trim() || !lnAssetId.trim())
       return notify("Facture et asset id requis", "error");
+    const payReq = lnPayReq.trim();
+    const assetId = lnAssetId.trim();
+    setBusy(true);
+    try {
+      const d = await invoke<DecodedAssetInvoice>("gateway_ln_decode", {
+        payReq,
+        assetId,
+        groupKey: null,
+      });
+      setLnDecoded(d);
+      setReview({
+        title: t("review.gwLnTitle"),
+        message: t("review.gwCustody"),
+        details: [
+          { label: t("review.recipient"), value: d.destination, mono: true },
+          { label: t("review.description"), value: d.description || t("review.none") },
+          { label: t("review.asset"), value: assetId, mono: true },
+          { label: t("review.assetAmount"), value: d.asset_amount.toLocaleString() },
+          { label: t("review.satValue"), value: fmtSats(d.sat_amount) },
+          gwNetwork(),
+        ],
+        onConfirm: () => execLnPay(payReq, assetId),
+      });
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const execLnPay = async (payReq: string, assetId: string) => {
     setBusy(true);
     try {
       const r = await invoke<{ status: string; asset_amount: number }>("gateway_ln_pay", {
-        payReq: lnPayReq.trim(),
-        assetId: lnAssetId.trim(),
+        payReq,
+        assetId,
         peerPubkey: null,
       });
       notify(`Paiement ${r.status} — ${r.asset_amount.toLocaleString()} unités`, "success");
@@ -595,11 +644,45 @@ export function Gateway({ onBack }: GatewayProps) {
 
   const doSend = async () => {
     if (!sendAddr.trim()) return notify("Adresse requise", "error");
+    const addr = sendAddr.trim();
+    const rate = sendFee ? num(sendFee) : null;
+    if (rate !== null && rate > MAX_FEE_RATE_SAT_VB)
+      return notify(fill(t("review.feeRateTooHigh"), { rate, max: MAX_FEE_RATE_SAT_VB }), "error");
+    setBusy(true);
+    const quote = await quoteFee("send", sendFee);
+    setBusy(false);
+    setSendQuote(quote);
+    const high = rate !== null && rate > HIGH_FEE_RATE_SAT_VB;
+    setReview({
+      title: t("review.gwSendTitle"),
+      message: t("review.gwCustody"),
+      details: [
+        { label: t("review.destination"), value: addr, mono: true },
+        { label: t("review.amount"), value: t("review.gwSendAmount") },
+        {
+          label: t("review.fee"),
+          value: quote
+            ? fill(t("review.gwSendFee"), {
+                total: fmtSats(quote.total_sats),
+                network: fmtSats(quote.network_sats),
+                margin: fmtSats(quote.margin_sats),
+              })
+            : t("review.gwFeeUnknown"),
+        },
+        ...(rate !== null ? [{ label: t("review.feeRate"), value: `${rate} sat/vB` }] : []),
+        gwNetwork(),
+      ],
+      warning: high ? fill(t("review.highFee"), { detail: fill(t("review.highFeeRate"), { rate }) }) : undefined,
+      onConfirm: () => execSend(addr, rate),
+    });
+  };
+
+  const execSend = async (addr: string, rate: number | null) => {
     setBusy(true);
     try {
       const r = await invoke<TxResp>("gateway_send", {
-        addr: sendAddr.trim(),
-        feeRateSatVb: sendFee ? num(sendFee) : null,
+        addr,
+        feeRateSatVb: rate,
       });
       notify(`Envoyé — tx ${short(r.txid)}`, "success");
       setSendAddr("");
@@ -611,13 +694,29 @@ export function Gateway({ onBack }: GatewayProps) {
     }
   };
 
-  const doBurn = async () => {
+  const doBurn = () => {
     if (!burnAssetId.trim() || num(burnAmount) <= 0) return notify("Asset et montant requis", "error");
+    const assetId = burnAssetId.trim();
+    const amount = num(burnAmount);
+    setReview({
+      title: t("review.gwBurnTitle"),
+      message: `${t("review.gwBurnMessage")}\n${t("review.gwCustody")}`,
+      details: [
+        { label: t("review.asset"), value: assetId, mono: true },
+        { label: t("review.assetAmount"), value: amount.toLocaleString() },
+        gwNetwork(),
+      ],
+      danger: true,
+      onConfirm: () => execBurn(assetId, amount),
+    });
+  };
+
+  const execBurn = async (assetId: string, amount: number) => {
     setBusy(true);
     try {
       const r = await invoke<TxResp>("gateway_burn", {
-        assetId: burnAssetId.trim(),
-        amount: num(burnAmount),
+        assetId,
+        amount,
       });
       notify(`Brûlé — tx ${short(r.txid)}`, "success");
       refresh();
@@ -628,15 +727,33 @@ export function Gateway({ onBack }: GatewayProps) {
     }
   };
 
-  const doTransfer = async () => {
+  const doTransfer = () => {
     if (!xferAssetId.trim() || !xferTo.trim() || num(xferAmount) <= 0)
       return notify("Asset, destinataire et montant requis", "error");
+    const assetId = xferAssetId.trim();
+    const toPubkey = xferTo.trim();
+    const amount = num(xferAmount);
+    setReview({
+      title: t("review.gwTransferTitle"),
+      message: t("review.gwCustody"),
+      details: [
+        { label: t("review.recipient"), value: toPubkey, mono: true },
+        { label: t("review.asset"), value: assetId, mono: true },
+        { label: t("review.assetAmount"), value: amount.toLocaleString() },
+        { label: t("review.fee"), value: t("review.gwTransferFee") },
+        gwNetwork(),
+      ],
+      onConfirm: () => execTransfer(assetId, toPubkey, amount),
+    });
+  };
+
+  const execTransfer = async (assetId: string, toPubkey: string, amount: number) => {
     setBusy(true);
     try {
       await invoke("gateway_transfer", {
-        assetId: xferAssetId.trim(),
-        toPubkey: xferTo.trim(),
-        amount: num(xferAmount),
+        assetId,
+        toPubkey,
+        amount,
       });
       notify("Transfert instantané effectué ⚡", "success");
       setXferAmount("");
@@ -687,14 +804,16 @@ export function Gateway({ onBack }: GatewayProps) {
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
         <div>
-          <h1 className="title-lg">Vault partagé</h1>
-          <p className="text-muted" style={{ fontSize: 13 }}>
-            Assets Taproot via le gateway — le nœud est partagé, tes avoirs sont isolés.
-          </p>
+          <h1 className="title-lg">{t("gateway.title")}</h1>
         </div>
         <button className="btn btn-ghost" onClick={onBack}>
           <ArrowLeft size={18} /> Retour
         </button>
+      </div>
+
+      {/* Permanent custody notice: the operator holds every fund on this screen. */}
+      <div className="error" role="note" style={{ marginBottom: 14, fontSize: 13, lineHeight: 1.5 }}>
+        {t("gateway.custodyWarning")}
       </div>
 
       {/* Settings */}
@@ -716,7 +835,7 @@ export function Gateway({ onBack }: GatewayProps) {
           </button>
         </div>
         <p className="text-muted" style={{ fontSize: 11 }}>
-          Le macaroon reste sur le nœud. L'app signe chaque requête avec ta clé Nostr (NIP-98).
+          {t("gateway.authNote")}
         </p>
       </div>
 
@@ -1532,6 +1651,21 @@ export function Gateway({ onBack }: GatewayProps) {
           </div>
         </>
       )}
+      <ConfirmModal
+        open={!!review}
+        title={review?.title ?? ""}
+        message={review?.message ?? ""}
+        details={review?.details}
+        warning={review?.warning}
+        ackLabel={review?.warning ? t("review.highFeeAck") : undefined}
+        confirmVariant={review?.danger || review?.warning ? "danger" : "primary"}
+        onConfirm={() => {
+          const r = review;
+          setReview(null);
+          r?.onConfirm();
+        }}
+        onCancel={() => setReview(null)}
+      />
     </div>
   );
 }
