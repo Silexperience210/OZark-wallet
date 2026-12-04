@@ -10,6 +10,11 @@
 //!
 //! Behaviour here can only be validated on-device (it needs live Lightning +
 //! relays); CI only type-checks it.
+//!
+//! FROZEN: the listener is no longer spawned at unlock and the remote sell path
+//! refuses to pay (see `super::commands::REMOTE_DESK_FROZEN`). The code is kept
+//! for a future, verified settlement protocol.
+#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -27,6 +32,9 @@ use super::store;
 use crate::ark::ArkService;
 
 const POLL_INTERVAL_SECS: u64 = 20;
+
+/// Automatic payouts to remote sellers are disabled (remote desk frozen).
+const REMOTE_PAYOUTS_ENABLED: bool = false;
 
 /// Everything the listener needs (cheap Arc handles + the desk keys).
 pub struct ListenerCtx {
@@ -127,6 +135,10 @@ async fn handle_sell(
     amount: u64,
     payout_invoice: &str,
 ) -> DeskResponse {
+    // Frozen: never pay an invoice received over Nostr.
+    if !REMOTE_PAYOUTS_ENABLED {
+        return err(super::commands::REMOTE_DESK_FROZEN);
+    }
     // Quote the payout under the desk lock (also checks the seller's balance).
     let payout = {
         let desk = match ctx.desk.lock() {

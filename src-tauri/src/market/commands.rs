@@ -28,6 +28,40 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Remote desk payments are frozen: the settlement protocol is broken end to end
+/// (the desk listener never ran, the "preimage" sent as proof was the invoice,
+/// remote sells created 0-sat invoices) and the buyer side paid an invoice
+/// without checking it against the quote, accepting replies from any Nostr
+/// sender. No sats move through the remote desk until a verified protocol exists.
+pub(crate) const REMOTE_DESK_FROZEN: &str =
+    "Le marché distant est désactivé dans cette version : son règlement Lightning \
+     n'est pas vérifié (montant de la facture non contrôlé, expéditeur non authentifié, \
+     preuve de paiement invalide). Aucun paiement n'a été envoyé.";
+
+/// A withdrawal must send exactly what the ledger debits: the Taproot address
+/// encodes both the asset and the amount, so both are checked against the
+/// request before anything is sent.
+fn check_withdraw_address(
+    decoded_asset_id: &str,
+    decoded_amount: u64,
+    token_id: &str,
+    amount: u64,
+) -> Result<(), String> {
+    if !decoded_asset_id.eq_ignore_ascii_case(token_id.trim()) {
+        return Err(format!(
+            "l'adresse Taproot porte sur un autre actif ({decoded_asset_id}) que ce marché \
+             ({token_id}) : rien n'a été envoyé"
+        ));
+    }
+    if decoded_amount != amount {
+        return Err(format!(
+            "l'adresse Taproot encode {decoded_amount} unités alors que le retrait demandé \
+             est de {amount} : rien n'a été envoyé. Génère une adresse pour ce montant exact."
+        ));
+    }
+    Ok(())
+}
+
 /// Build a token announcement (with a live snapshot) from a market.
 pub(crate) fn announcement_of(m: &Market) -> super::nostr_client::TokenAnnouncement {
     super::nostr_client::TokenAnnouncement {
@@ -348,10 +382,14 @@ pub async fn market_withdraw_asset(
             return Err("insufficient token balance".to_string());
         }
     }
-    // Move the asset on-chain via tapd.
+    // Move the asset on-chain via tapd — only if the address encodes exactly the
+    // asset and amount the ledger is about to debit (tapd sends what the address
+    // encodes, whatever `amount` says).
     let txid = {
         let mut guard = state.taproot.lock().await;
         let client = guard.as_mut().ok_or("tapd not connected")?;
+        let decoded = client.decode_addr(&address).await?;
+        check_withdraw_address(&decoded.asset_id, decoded.amount, &token_id, amount)?;
         client
             .send_asset(&address, fee_rate_sat_vb)
             .await
@@ -437,90 +475,80 @@ pub async fn market_remote_history(
         .collect())
 }
 
-/// Buyer side: ask a remote desk for a buy quote (sends an encrypted DM). The
-/// desk replies with an invoice, read back via `market_check_responses`.
+/// Buyer side: ask a remote desk for a buy quote. Frozen (see [`REMOTE_DESK_FROZEN`]):
+/// a quote could not be paid safely anyway.
 #[command]
 pub async fn market_remote_buy(
-    state: State<'_, WalletState>,
-    desk_pubkey: String,
-    asset_id: String,
-    budget_sats: u64,
+    _state: State<'_, WalletState>,
+    _desk_pubkey: String,
+    _asset_id: String,
+    _budget_sats: u64,
 ) -> Result<(), String> {
-    let keys = nostr_keys(&state)?;
-    let req = settle::DeskRequest::BuyQuote {
-        asset_id,
-        budget_sats,
-    };
-    let json = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-    super::nostr_client::send_dm(&keys, &desk_pubkey, &json).await
+    Err(REMOTE_DESK_FROZEN.to_string())
 }
 
 /// Buyer side: read the desk responses (invoices / fills / errors) sent to us.
+/// Only messages from `desk_pubkey` are kept: anyone can DM our npub.
 #[command]
 pub async fn market_check_responses(
     state: State<'_, WalletState>,
+    desk_pubkey: Option<String>,
 ) -> Result<Vec<settle::DeskResponse>, String> {
     let keys = nostr_keys(&state)?;
     let dms = super::nostr_client::receive_dms(&keys).await?;
     Ok(dms
         .into_iter()
+        .filter(|(_id, sender, _content)| match &desk_pubkey {
+            Some(desk) => sender.eq_ignore_ascii_case(desk),
+            None => false,
+        })
         .filter_map(|(_id, _sender, content)| serde_json::from_str(&content).ok())
         .collect())
 }
 
-/// Buyer side: pay the desk's invoice over Lightning, then send the preimage as
-/// proof so the desk credits the tokens. Returns the preimage.
+/// Buyer side: pay the desk's invoice. Frozen (see [`REMOTE_DESK_FROZEN`]): it used
+/// to pay whatever invoice a DM carried, without comparing its amount to the
+/// quote, and sent the invoice itself as "preimage". Never pays anything.
 #[command]
 pub async fn market_pay_and_prove(
-    state: State<'_, WalletState>,
-    desk_pubkey: String,
-    order_id: String,
-    invoice: String,
+    _state: State<'_, WalletState>,
+    _desk_pubkey: String,
+    _order_id: String,
+    _invoice: String,
 ) -> Result<String, String> {
-    // Pay via the Ark/Lightning service (clone it out of state, no lock across await).
-    let ark = {
-        let guard = state.ark.lock().map_err(|e| e.to_string())?;
-        guard.clone()
-    };
-    let ark = ark.ok_or("lightning not ready")?;
-    let preimage = ark.pay_lightning_invoice(invoice, None).await?;
-
-    // Send the payment proof back to the desk.
-    let keys = nostr_keys(&state)?;
-    let req = settle::DeskRequest::PaymentProof {
-        order_id,
-        preimage: preimage.clone(),
-    };
-    let json = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-    super::nostr_client::send_dm(&keys, &desk_pubkey, &json).await?;
-    Ok(preimage)
+    Err(REMOTE_DESK_FROZEN.to_string())
 }
 
-/// Seller side: sell a custodial balance back to a remote desk. Creates an
-/// amountless payout invoice on our node (the desk fills in the payout) and
-/// sends a Sell request; the sats arrive when the desk pays the invoice.
+/// Seller side: sell a custodial balance back to a remote desk. Frozen (see
+/// [`REMOTE_DESK_FROZEN`]): it created a 0-sat payout invoice that Bark refuses.
 #[command]
 pub async fn market_remote_sell(
-    state: State<'_, WalletState>,
-    desk_pubkey: String,
-    asset_id: String,
-    amount: u64,
+    _state: State<'_, WalletState>,
+    _desk_pubkey: String,
+    _asset_id: String,
+    _amount: u64,
 ) -> Result<(), String> {
-    let ark = {
-        let guard = state.ark.lock().map_err(|e| e.to_string())?;
-        guard.clone()
-    };
-    let ark = ark.ok_or("lightning not ready")?;
-    let payout_invoice = ark
-        .create_bolt11_invoice(0, Some(format!("OZark sell {asset_id}")))
-        .await?;
+    Err(REMOTE_DESK_FROZEN.to_string())
+}
 
-    let keys = nostr_keys(&state)?;
-    let req = settle::DeskRequest::Sell {
-        asset_id,
-        amount,
-        payout_invoice,
-    };
-    let json = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-    super::nostr_client::send_dm(&keys, &desk_pubkey, &json).await
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn withdraw_address_must_match_asset_and_amount() {
+        let id = "ab".repeat(32);
+        assert!(check_withdraw_address(&id, 10, &id, 10).is_ok());
+        assert!(check_withdraw_address(&id.to_uppercase(), 10, &id, 10).is_ok());
+        // Address for 1 000 000 units, ledger debit of 1: refused.
+        let e = check_withdraw_address(&id, 1_000_000, &id, 1).unwrap_err();
+        assert!(e.contains("1000000"), "{e}");
+        // Other asset: refused.
+        assert!(check_withdraw_address(&"cd".repeat(32), 10, &id, 10).is_err());
+    }
+
+    #[test]
+    fn frozen_message_says_nothing_was_paid() {
+        assert!(REMOTE_DESK_FROZEN.contains("Aucun paiement"));
+    }
 }
