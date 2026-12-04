@@ -1,0 +1,15 @@
+[package]
+name = "maille-gauge"
+version = "0.1.0"
+edition = "2021"
+description = "Jauge de souveraineté Ark : classement des VTXO, coût de sortie unilatérale, plancher de sortie (logique pure, sans réseau)"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+# Active `Serialize`/`Deserialize` sur les types publics (utile côté Tauri).
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }

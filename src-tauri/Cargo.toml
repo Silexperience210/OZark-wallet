@@ -32,6 +32,8 @@ bdk_esplora = { version = "0.22", features = ["async-https-rustls", "tokio"] }
 bark = { version = "0.9.0", package = "bark-wallet", default-features = false, features = ["rand", "sqlite", "native", "tls-webpki-roots", "bitcoind-rpc"] }
 # Same crate Bark uses: CPFP construction for exit fee-bumping (WalletExt) and
 # the bitcoind RPC client.
+# Sovereignty gauge and exit drill (pure logic, copied from the Maille project).
+maille-gauge = { path = "crates/maille-gauge", features = ["serde"] }
 bark-bitcoin-ext = { version = "0.9.0", default-features = false, features = ["bdk", "rpc"] }
 # Sync of the on-chain wallet from a bitcoind node (Bark chain source).
 bdk_bitcoind_rpc = "0.22"

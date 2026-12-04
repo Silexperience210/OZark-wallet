@@ -1,6 +1,7 @@
 pub mod arkade_address;
 pub mod config;
 pub mod db_guard;
+pub mod gauge;
 pub mod maintenance;
 pub mod onchain_bridge;
 pub mod service;

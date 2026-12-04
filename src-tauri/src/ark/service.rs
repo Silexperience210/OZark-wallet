@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::ark::arkade_address::encode_arkade_address;
 use crate::ark::config::ArkConfig;
 use crate::ark::db_guard;
+use crate::ark::gauge;
 use crate::ark::maintenance;
 use crate::ark::onchain_bridge::{OnchainSync, OzarkOnchain};
 use crate::onchain::SharedWallet;
@@ -83,6 +84,13 @@ enum Request {
     },
     EstimateExit {
         respond: oneshot::Sender<Result<ExitCostEstimate, String>>,
+    },
+    Sovereignty {
+        respond: oneshot::Sender<Result<gauge::SovereigntyReport, String>>,
+    },
+    ExitDrill {
+        vtxo_ids: Option<Vec<String>>,
+        respond: oneshot::Sender<Result<Vec<gauge::DrillResult>, String>>,
     },
     BoardFromOnchain {
         amount_sats: u64,
@@ -274,9 +282,28 @@ pub struct ExitCostEstimate {
     pub onchain_confirmed_sats: u64,
     /// Confirmed on-chain sats still missing to pay the broadcast fees.
     pub onchain_shortfall_sats: u64,
+    /// Bark's own total (broadcast + claim), kept for comparison.
+    pub bark_total_fee_sats: u64,
+    /// OZark's total from measured transaction sizes, if computed.
+    pub ozark_total_fee_sats: Option<u64>,
 }
 
 impl ExitCostEstimate {
+    /// Never show less than OZark's own pricing: Bark's estimate has been seen
+    /// ~7x below the real cost on regtest (see `ark::gauge`).
+    pub fn at_least(mut self, local_broadcast: u64, local_claim: u64) -> Self {
+        self.ozark_total_fee_sats = Some(local_broadcast.saturating_add(local_claim));
+        self.broadcast_fee_sats = self.broadcast_fee_sats.max(local_broadcast);
+        self.claim_fee_sats = self.claim_fee_sats.max(local_claim);
+        self.total_fee_sats = self.broadcast_fee_sats.saturating_add(self.claim_fee_sats);
+        self.net_recovered_sats = (self.exit_amount_sats as i128 - self.total_fee_sats as i128)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        self.onchain_shortfall_sats = self
+            .broadcast_fee_sats
+            .saturating_sub(self.onchain_confirmed_sats);
+        self
+    }
+
     pub fn assess(
         vtxo_count: usize,
         exit_amount_sats: u64,
@@ -300,6 +327,8 @@ impl ExitCostEstimate {
             fee_rate_sat_vb,
             onchain_confirmed_sats,
             onchain_shortfall_sats: broadcast_fee_sats.saturating_sub(onchain_confirmed_sats),
+            bark_total_fee_sats: total_fee_sats,
+            ozark_total_fee_sats: None,
         }
     }
 }
@@ -321,6 +350,210 @@ pub(crate) async fn progress_exits(wallet: &BarkWallet) -> Result<(), String> {
 
 async fn confirmed_onchain_sats(onchain: &SharedWallet) -> u64 {
     onchain.lock().await.balance().confirmed.to_sat()
+}
+
+/// Origin of a VTXO for the gauge (spec-jauge.md §1.1): no arkoor transition =
+/// round or board; all transition keys ours = own change; otherwise received
+/// out of round (depends on the sender until refreshed).
+async fn vtxo_origin(wallet: &BarkWallet, id: bark::ark::VtxoId) -> maille_gauge::VtxoOrigin {
+    use maille_gauge::VtxoOrigin;
+    let full = match wallet.get_full_vtxo(id).await {
+        Ok(f) => f,
+        Err(_) => return VtxoOrigin::Unknown,
+    };
+    let transitions = full.past_arkoor_pubkeys();
+    if transitions.is_empty() {
+        return VtxoOrigin::Round;
+    }
+    for keys in &transitions {
+        for pk in keys {
+            match wallet.pubkey_keypair(pk).await {
+                Ok(Some(_)) => {}
+                Ok(None) => return VtxoOrigin::OutOfRound,
+                Err(_) => return VtxoOrigin::Unknown,
+            }
+        }
+    }
+    VtxoOrigin::OwnOutOfRound
+}
+
+/// Tip and gauge fee rates from Bark's chain source (refreshed first).
+async fn gauge_chain_context(wallet: &BarkWallet) -> Result<maille_gauge::ChainContext, String> {
+    let chain = wallet.chain();
+    if let Err(e) = chain
+        .update_fee_rates(wallet.config().fallback_fee_rate)
+        .await
+    {
+        log::warn!("fee rate update failed: {e:#}");
+    }
+    let tip = chain
+        .tip()
+        .await
+        .map_err(|e| format!("chain tip unavailable: {e:#}"))?
+        .to_u32();
+    let rates = chain.fee_rates().await;
+    Ok(gauge::chain_context(tip, rates.fast, rates.regular))
+}
+
+/// Gauge inputs for every live VTXO not already in an exit.
+async fn gauge_inputs(
+    wallet: &BarkWallet,
+) -> Result<(Vec<maille_gauge::VtxoInput>, Vec<bark::ark::VtxoId>, usize), String> {
+    let mut inputs = Vec::new();
+    let mut ids = Vec::new();
+    let mut exiting = 0;
+    for v in wallet.vtxos().await.map_err(|e| format!("{e:#}"))? {
+        if wallet.exit_mgr().is_exiting(v.id()).await {
+            exiting += 1;
+            continue;
+        }
+        inputs.push(maille_gauge::VtxoInput {
+            id: v.id().to_string(),
+            amount_sats: v.amount().to_sat(),
+            expiry_height: v.expiry_height().to_u32(),
+            exit_depth: v.exit_depth,
+            exit_tx_weight_wu: Some(v.exit_tx_weight.to_wu()),
+            unconfirmed_exit_txs: None,
+            origin: vtxo_origin(wallet, v.id()).await,
+        });
+        ids.push(v.id());
+    }
+    Ok((inputs, ids, exiting))
+}
+
+/// Bark's (broadcast, claim) estimate for `ids`, in sats.
+async fn bark_exit_estimate(
+    wallet: &BarkWallet,
+    ids: &[bark::ark::VtxoId],
+) -> Result<(u64, u64), String> {
+    if ids.is_empty() {
+        return Ok((0, 0));
+    }
+    let est = wallet
+        .exit_mgr()
+        .estimate_emergency_exit_fee(ids, wallet, None, None, None)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok((est.exit_broadcast_fee.to_sat(), est.claim_fee.to_sat()))
+}
+
+async fn sovereignty_report(
+    wallet: &BarkWallet,
+    onchain: &SharedWallet,
+) -> Result<gauge::SovereigntyReport, String> {
+    let ctx = gauge_chain_context(wallet).await?;
+    let (inputs, ids, exiting) = gauge_inputs(wallet).await?;
+    let g =
+        maille_gauge::assess_wallet(&inputs, &ctx, &gauge::params()).map_err(|e| e.to_string())?;
+    let wallet_exit = gauge::compare(&g.batched_exit_cost, bark_exit_estimate(wallet, &ids).await);
+    Ok(gauge::SovereigntyReport {
+        tip_height: ctx.tip_height,
+        broadcast_feerate_sat_vb: gauge::sat_vb(ctx.broadcast_feerate),
+        claim_feerate_sat_vb: gauge::sat_vb(ctx.claim_feerate),
+        wallet_exit_floor_sats: gauge::floor_for(wallet_exit.shown_total_sats),
+        wallet_exit,
+        onchain_confirmed_sats: confirmed_onchain_sats(onchain).await,
+        vtxos_already_exiting: exiting,
+        gauge: g,
+    })
+}
+
+/// Dry-run exit: rebuild and check each VTXO's pre-signed exit chain and price
+/// it. Read-only: nothing is signed, broadcast or presigned (presigning would
+/// reveal change addresses). The only network reads are the anchor lookup and
+/// the exit-status sync.
+async fn exit_drill(
+    wallet: &BarkWallet,
+    onchain: &SharedWallet,
+    vtxo_ids: Option<Vec<String>>,
+) -> Result<Vec<gauge::DrillResult>, String> {
+    use bitcoin_ext::TransactionExt;
+    use maille_gauge::drill::{evaluate_drill, AnchorCheck, DrillFacts};
+
+    if let Err(e) = wallet.sync_exits().await {
+        log::warn!("exit sync before drill failed: {e:#}");
+    }
+    let ctx = gauge_chain_context(wallet).await?;
+    let params = gauge::params();
+    let onchain_confirmed = confirmed_onchain_sats(onchain).await;
+    let (inputs, ids, _) = gauge_inputs(wallet).await?;
+    let wanted: Option<Vec<bark::ark::VtxoId>> = match vtxo_ids {
+        Some(list) => Some(
+            list.iter()
+                .map(|s| {
+                    s.parse::<bark::ark::VtxoId>()
+                        .map_err(|_| format!("invalid VTXO id: {s}"))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        None => None,
+    };
+    let ran_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut out = Vec::new();
+    for (input, id) in inputs.iter().zip(&ids) {
+        if wanted.as_ref().is_some_and(|w| !w.contains(id)) {
+            continue;
+        }
+        let mut facts = DrillFacts {
+            vtxo_id: input.id.clone(),
+            amount_sats: input.amount_sats,
+            expiry_height: input.expiry_height,
+            origin: input.origin,
+            exit_depth: input.exit_depth,
+            chain_tx_weights_wu: Vec::new(),
+            confirmed_txs: None,
+            has_all_witnesses: false,
+            is_standard: false,
+            all_txs_have_fee_anchor: None,
+            anchor_check: AnchorCheck::NotRun("VTXO not loaded".into()),
+            onchain_confirmed_sats: Some(onchain_confirmed),
+        };
+        match wallet.get_full_vtxo(*id).await {
+            Ok(full) => {
+                let txs: Vec<_> = full.transactions().collect();
+                facts.chain_tx_weights_wu = txs.iter().map(|i| i.tx.weight().to_wu()).collect();
+                facts.all_txs_have_fee_anchor =
+                    Some(txs.iter().all(|i| i.tx.fee_anchor().is_some()));
+                facts.has_all_witnesses = full.has_all_witnesses();
+                facts.is_standard = full.check_standard().is_ok();
+                facts.anchor_check = match wallet.validate_vtxo(&full).await {
+                    Ok(()) => AnchorCheck::Valid,
+                    Err(bark::vtxo::VtxoValidationError::AnchorNotFound) => {
+                        AnchorCheck::AnchorNotFound
+                    }
+                    Err(bark::vtxo::VtxoValidationError::Chain(e)) => {
+                        AnchorCheck::NotRun(format!("{e:#}"))
+                    }
+                    Err(e) => AnchorCheck::Invalid(e.to_string()),
+                };
+                if let Ok(rem) = wallet.remaining_exit_transactions(&[*id]).await {
+                    if let Some(unconfirmed) = rem.exits.get(id) {
+                        let total = facts.chain_tx_weights_wu.len();
+                        facts.confirmed_txs =
+                            u16::try_from(total.saturating_sub(unconfirmed.len())).ok();
+                    }
+                }
+            }
+            Err(e) => facts.anchor_check = AnchorCheck::NotRun(format!("{e:#}")),
+        }
+        let report = evaluate_drill(&facts, &ctx, &params).map_err(|e| e.to_string())?;
+        let cost = gauge::compare(
+            &report.assessment.cost,
+            bark_exit_estimate(wallet, &[*id]).await,
+        );
+        out.push(gauge::DrillResult {
+            report,
+            cost,
+            tip_height: ctx.tip_height,
+            ran_at,
+            nothing_broadcast: true,
+        });
+    }
+    Ok(out)
 }
 
 /// Handle to an Ark wallet running on a dedicated single-threaded runtime.
@@ -855,7 +1088,7 @@ impl ArkService {
                                     .estimate_emergency_exit_fee(&ids, &wallet, None, None, None)
                                     .await
                                     .map_err(|e| format!("exit fee estimate failed: {e}"))?;
-                                Ok(ExitCostEstimate::assess(
+                                let bark_est = ExitCostEstimate::assess(
                                     ids.len(),
                                     amount,
                                     est.exit_broadcast_fee.to_sat(),
@@ -863,10 +1096,42 @@ impl ArkService {
                                     est.txs_to_broadcast,
                                     est.fee_rate.to_sat_per_vb_ceil(),
                                     confirmed_onchain_sats(&onchain).await,
-                                ))
+                                );
+                                // OZark's own pricing of the same VTXOs (measured sizes,
+                                // relay-minimum floor); the higher figure is shown.
+                                let local = match gauge_chain_context(&wallet).await {
+                                    Ok(ctx) => {
+                                        let (inputs, _, _) = gauge_inputs(&wallet).await?;
+                                        let chosen: Vec<_> = inputs
+                                            .into_iter()
+                                            .filter(|i| ids.iter().any(|id| id.to_string() == i.id))
+                                            .collect();
+                                        Some(maille_gauge::wallet_exit_cost(
+                                            &chosen,
+                                            &ctx,
+                                            &gauge::params(),
+                                        ))
+                                    }
+                                    Err(e) => {
+                                        log::warn!("local exit pricing unavailable: {e}");
+                                        None
+                                    }
+                                };
+                                Ok(match local {
+                                    Some(l) => bark_est.at_least(l.broadcast_fee_sats, l.claim_fee_sats),
+                                    None => bark_est,
+                                })
                             }
                             .await;
                             let _ = respond.send(res);
+                        }
+                        Request::Sovereignty { respond } => {
+                            let wallet = wallet.lock().await;
+                            let _ = respond.send(sovereignty_report(&wallet, &onchain).await);
+                        }
+                        Request::ExitDrill { vtxo_ids, respond } => {
+                            let wallet = wallet.lock().await;
+                            let _ = respond.send(exit_drill(&wallet, &onchain, vtxo_ids).await);
                         }
                         Request::BoardFromOnchain {
                             amount_sats,
@@ -1230,6 +1495,25 @@ impl ArkService {
         let (respond, rx) = oneshot::channel();
         self.tx
             .send(Request::EstimateExit { respond })
+            .map_err(|_| "ark service stopped")?;
+        rx.await.map_err(|_| "ark service dropped response")?
+    }
+
+    pub async fn sovereignty(&self) -> Result<gauge::SovereigntyReport, String> {
+        let (respond, rx) = oneshot::channel();
+        self.tx
+            .send(Request::Sovereignty { respond })
+            .map_err(|_| "ark service stopped")?;
+        rx.await.map_err(|_| "ark service dropped response")?
+    }
+
+    pub async fn exit_drill(
+        &self,
+        vtxo_ids: Option<Vec<String>>,
+    ) -> Result<Vec<gauge::DrillResult>, String> {
+        let (respond, rx) = oneshot::channel();
+        self.tx
+            .send(Request::ExitDrill { vtxo_ids, respond })
             .map_err(|_| "ark service stopped")?;
         rx.await.map_err(|_| "ark service dropped response")?
     }

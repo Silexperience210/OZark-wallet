@@ -621,8 +621,10 @@ mod tests {
             hash: BlockHash::all_zeros(),
         };
         let cp = w.latest_checkpoint().insert(block);
-        let mut update = bdk_wallet::Update::default();
-        update.chain = Some(cp);
+        let mut update = bdk_wallet::Update {
+            chain: Some(cp),
+            ..Default::default()
+        };
         update.tx_update.txs.push(Arc::new(tx.clone()));
         update.tx_update.anchors.insert((
             ConfirmationBlockTime {

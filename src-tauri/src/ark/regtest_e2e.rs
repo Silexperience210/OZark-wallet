@@ -211,6 +211,50 @@ async fn run() {
         step(format!("vtxos after refresh: {v:?}"));
     }
 
+    // Sovereignty gauge and dry-run exit drill: nothing may be broadcast.
+    let gauge = svc.sovereignty().await.expect("sovereignty");
+    step(format!(
+        "gauge: share {:?} bps, total {} sat, by_state {:?}, wallet exit {:?}, floor {}, feerates {}/{} sat/vB",
+        gauge.gauge.sovereign_share_bps,
+        gauge.gauge.total_sats,
+        gauge
+            .gauge
+            .by_state
+            .iter()
+            .filter(|t| t.count > 0)
+            .collect::<Vec<_>>(),
+        gauge.wallet_exit,
+        gauge.wallet_exit_floor_sats,
+        gauge.broadcast_feerate_sat_vb,
+        gauge.claim_feerate_sat_vb,
+    ));
+    assert_eq!(gauge.gauge.total_sats, spendable_now(&svc).await);
+    let mempool_before = chain.miner.get_raw_mempool().unwrap().len();
+    let onchain_pre_drill = onchain.lock().await.balance().total().to_sat();
+    let drill = svc.exit_drill(None).await.expect("drill");
+    for d in &drill {
+        step(format!(
+            "drill {}: verified={} fundable={:?} issues={:?} txs={:?} cost {:?}",
+            d.report.vtxo_id,
+            d.report.chain_verified,
+            d.report.fundable,
+            d.report.issues,
+            d.report.assessment.cost,
+            d.cost
+        ));
+    }
+    assert!(!drill.is_empty());
+    assert!(drill
+        .iter()
+        .all(|d| d.report.chain_verified && d.nothing_broadcast));
+    assert_eq!(chain.miner.get_raw_mempool().unwrap().len(), mempool_before);
+    assert_eq!(
+        onchain.lock().await.balance().total().to_sat(),
+        onchain_pre_drill
+    );
+    step("drill: chains verified, mempool and on-chain balance unchanged");
+    let drill_shown: u64 = drill.iter().map(|d| d.cost.shown_total_sats).sum();
+
     // Exit cost estimate, then a real unilateral exit.
     let est = svc.estimate_exit().await.expect("estimate");
     step(format!("exit estimate: {est:?}"));
@@ -266,6 +310,22 @@ async fn run() {
     step(format!(
         "on-chain wallet: before exit {onchain_before} sat, after claim {onchain_after} sat"
     ));
+    // Real fees = exited amount - what came back on-chain.
+    let real_fees = est
+        .exit_amount_sats
+        .saturating_sub(onchain_after.saturating_sub(onchain_before));
+    step(format!(
+        "exit fees: real {real_fees} sat; shown before exit {} (Bark {}, OZark {:?}); drill shown {drill_shown}",
+        est.total_fee_sats, est.bark_total_fee_sats, est.ozark_total_fee_sats
+    ));
+    assert!(
+        est.total_fee_sats >= real_fees,
+        "shown exit cost below the real one"
+    );
+}
+
+async fn spendable_now(svc: &ArkService) -> u64 {
+    svc.balance_details().await.unwrap().spendable_sats
 }
 
 /// Automatic refresh: a VTXO close to expiry is refreshed by the maintenance

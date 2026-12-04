@@ -642,6 +642,34 @@ pub async fn pay_lightning_invoice(
     service.pay_lightning_invoice(invoice, amount_sats).await
 }
 
+/// Sovereignty gauge of the Ark wallet (spec-jauge.md): share recoverable
+/// without the operator, VTXO states and exit cost (the higher of OZark's and
+/// Bark's figures).
+#[command]
+pub async fn get_ark_sovereignty_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::gauge::SovereigntyReport, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.sovereignty().await
+}
+
+/// Dry-run unilateral exit of some (or all) VTXOs: checks the pre-signed
+/// chains and prices them. Never signs nor broadcasts anything.
+#[command]
+pub async fn run_ark_exit_drill_command(
+    state: State<'_, WalletState>,
+    vtxo_ids: Option<Vec<String>>,
+) -> Result<Vec<ark::gauge::DrillResult>, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.exit_drill(vtxo_ids).await
+}
+
 /// Server fee Bark expects for a Lightning or Ark send, for the confirmation.
 #[command]
 pub async fn estimate_ark_send_fee(

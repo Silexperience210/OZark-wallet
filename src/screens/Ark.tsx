@@ -21,6 +21,7 @@ import { QRImage } from "../components/QRImage";
 import { useNotification } from "../contexts/NotificationContext";
 import { useI18n } from "../i18n/I18nContext";
 import { ConfirmModal, type ConfirmDetail } from "../components/ConfirmModal";
+import { SovereigntyGauge } from "../components/SovereigntyGauge";
 import { fmtSats, networkLabel } from "../lib/sendSummary";
 import { fill } from "../i18n/strings";
 import { PasswordPrompt } from "../components/PasswordPrompt";
@@ -66,6 +67,8 @@ interface ExitCostEstimate {
   fee_rate_sat_vb: number;
   onchain_confirmed_sats: number;
   onchain_shortfall_sats: number;
+  bark_total_fee_sats: number;
+  ozark_total_fee_sats: number | null;
 }
 
 interface ArkBalanceDetails {
@@ -136,6 +139,8 @@ export function Ark({ onBack }: ArkProps) {
   const [exitStatus, setExitStatus] = useState<ExitStatus | null>(null);
   const [vtxos, setVtxos] = useState<VtxoInfo[]>([]);
   const [tipHeight, setTipHeight] = useState<number | null>(null);
+  // Bumped after each Ark sync so the sovereignty gauge recomputes.
+  const [gaugeKey, setGaugeKey] = useState(0);
   const [maintenance, setMaintenance] = useState<MaintenanceStatus | null>(null);
   const [drainAddress, setDrainAddress] = useState("");
   const [exitResult, setExitResult] = useState("");
@@ -198,6 +203,7 @@ export function Ark({ onBack }: ArkProps) {
       await invoke("sync_ark_wallet_command");
       await fetchBalance();
       setMaintenance(await invoke<MaintenanceStatus>("get_ark_maintenance_status_command"));
+      setGaugeKey((k) => k + 1);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -366,6 +372,10 @@ export function Ark({ onBack }: ArkProps) {
       `Frais de diffusion (CPFP, payés maintenant depuis l'on-chain) : ~${fmt(est.broadcast_fee_sats)} sats (${est.txs_to_broadcast} tx, ${est.fee_rate_sat_vb} sat/vB)`,
       `Frais de récupération (déduits du montant) : ~${fmt(est.claim_fee_sats)} sats`,
       `Récupéré au final : ~${fmt(est.net_recovered_sats)} sats`,
+      fill(t("gauge.exitCompare"), {
+        local: est.ozark_total_fee_sats === null ? t("gauge.barkUnavailable") : `${fmt(est.ozark_total_fee_sats)} sat`,
+        bark: `${fmt(est.bark_total_fee_sats)} sat`,
+      }),
     ];
     if (est.onchain_shortfall_sats > 0) {
       lines.push(
@@ -675,6 +685,8 @@ export function Ark({ onBack }: ArkProps) {
           </div>
         )}
       </motion.div>
+
+      <SovereigntyGauge reloadKey={gaugeKey} />
 
       {vtxos.length > 0 &&
         (() => {
