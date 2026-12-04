@@ -508,24 +508,10 @@ pub async fn get_transaction_history(
         .map(|tx| {
             let txid = tx.tx_node.compute_txid().to_string();
 
-            let received: u64 = tx
-                .tx_node
-                .output
-                .iter()
-                .filter(|o| wallet.is_mine(o.script_pubkey.clone()))
-                .map(|o| o.value.to_sat())
-                .sum();
-
-            let sent: u64 = tx
-                .tx_node
-                .input
-                .iter()
-                .filter_map(|i| {
-                    wallet
-                        .get_utxo(i.previous_output)
-                        .map(|u| u.txout.value.to_sat())
-                })
-                .sum();
+            // Amounts our inputs spent and our outputs received. `get_utxo` only
+            // sees *unspent* outputs, so it reported 0 sent for every send.
+            let (sent, received) = wallet.sent_and_received(&tx.tx_node.tx);
+            let (sent, received) = (sent.to_sat(), received.to_sat());
 
             let net = received as i64 - sent as i64;
             let kind = if net > 0 {
@@ -702,6 +688,53 @@ mod tests {
         assert!(e.contains("confirmation explicite"), "{e}");
         // Above the hard cap: refused even at preview.
         assert!(preview_send(&shared, &dest, 10_000, 1_001).await.is_err());
+
+        let _ = std::fs::remove_dir_all(db.parent().unwrap());
+    }
+
+    #[test]
+    fn history_shows_sends_as_sends() {
+        let db = tmp_db();
+        let mut w = create_wallet(TEST_MNEMONIC, None, Network::Signet, &db).unwrap();
+        fund(&mut w, 1_000_000, 100);
+        // An address that is not ours.
+        let (other, _, _, _) = build_descriptors(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            None,
+            Network::Signet,
+        )
+        .unwrap();
+        let other = bdk_wallet::Wallet::create_single(other)
+            .network(Network::Signet)
+            .create_wallet_no_persist()
+            .unwrap()
+            .peek_address(KeychainKind::External, 0)
+            .address;
+        let mut b = w.build_tx();
+        b.add_recipient(other.script_pubkey(), Amount::from_sat(50_000))
+            .fee_rate(FeeRate::from_sat_per_vb(10).unwrap());
+        let mut psbt = b.finish().unwrap();
+        #[allow(deprecated)]
+        w.sign(&mut psbt, bdk_wallet::SignOptions::default())
+            .unwrap();
+        let fee = psbt.fee().unwrap().to_sat();
+        let tx = psbt.extract_tx().unwrap();
+        let send_txid = tx.compute_txid().to_string();
+        w.apply_unconfirmed_txs([(tx, 1)]);
+        let shared: SharedWallet = Arc::new(tokio::sync::Mutex::new(w));
+
+        let history = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(get_transaction_history(&shared))
+            .unwrap();
+        assert_eq!(history.len(), 2);
+        let send = history.iter().find(|h| h.txid == send_txid).unwrap();
+        assert_eq!(send.kind, "send");
+        assert_eq!(send.amount_sats, -(50_000 + fee as i64));
+        let recv = history.iter().find(|h| h.txid != send_txid).unwrap();
+        assert_eq!(recv.kind, "receive");
+        assert_eq!(recv.amount_sats, 1_000_000);
 
         let _ = std::fs::remove_dir_all(db.parent().unwrap());
     }
