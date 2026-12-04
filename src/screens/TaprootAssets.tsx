@@ -5,6 +5,9 @@ import { motion } from "framer-motion";
 import { useNotification } from "../contexts/NotificationContext";
 import { useI18n } from "../i18n/I18nContext";
 import { PasswordPrompt } from "../components/PasswordPrompt";
+import { ConfirmModal, type ConfirmDetail } from "../components/ConfirmModal";
+import { fmtSats, networkLabel, MAX_FEE_RATE_SAT_VB, HIGH_FEE_RATE_SAT_VB } from "../lib/sendSummary";
+import { fill } from "../i18n/strings";
 import { QRImage } from "../components/QRImage";
 import { scanQrCode } from "../lib/scan";
 import {
@@ -200,6 +203,14 @@ export function TaprootAssets({ onBack }: TaprootAssetsProps) {
   const [burns, setBurns] = useState<Burn[]>([]);
   const [receives, setReceives] = useState<AddrReceive[]>([]);
   const [nodeInfo, setNodeInfo] = useState<NodeInfo | null>(null);
+  // Mandatory summary before an asset send or asset Lightning payment.
+  const [review, setReview] = useState<{
+    title: string;
+    message: string;
+    details: ConfirmDetail[];
+    warning?: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [metas, setMetas] = useState<Record<string, AssetMeta>>({});
   const [universeStats, setUniverseStats] = useState<UniverseStats | null>(null);
   const [universeRoots, setUniverseRoots] = useState<UniverseRoot[]>([]);
@@ -561,14 +572,54 @@ export function TaprootAssets({ onBack }: TaprootAssetsProps) {
     }
   }
 
+  // Step 1: decode the address (asset + amount it encodes) and show the summary.
   async function send() {
     if (!sendAddress) return;
+    const address = sendAddress.trim();
+    const rate = Number(sendFee) || 0;
+    if (!Number.isInteger(rate) || rate < 0) {
+      setError(t("review.invalidFeeRate"));
+      return;
+    }
+    if (rate > MAX_FEE_RATE_SAT_VB) {
+      setError(fill(t("review.feeRateTooHigh"), { rate, max: MAX_FEE_RATE_SAT_VB }));
+      return;
+    }
+    setError("");
+    try {
+      const d = await invoke<DecodedAddr>("decode_taproot_addr", { address });
+      setDecoded(d);
+      const high = rate > HIGH_FEE_RATE_SAT_VB;
+      setReview({
+        title: t("review.tapTitle"),
+        message: t("review.tapMessage"),
+        details: [
+          { label: t("review.destination"), value: address, mono: true },
+          { label: t("review.asset"), value: d.asset_id, mono: true },
+          { label: t("review.assetAmount"), value: d.amount.toLocaleString() },
+          {
+            label: t("review.fee"),
+            value: rate > 0 ? fill(t("review.tapAnchorFee"), { rate }) : t("review.unknownFee"),
+          },
+          { label: t("review.network"), value: nodeInfo ? networkLabel(t, nodeInfo.network) : t("review.unknownNetwork") },
+        ],
+        warning: high
+          ? fill(t("review.highFee"), { detail: fill(t("review.highFeeRate"), { rate }) })
+          : undefined,
+        onConfirm: () => doSend(address, rate),
+      });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function doSend(address: string, rate: number) {
     setLoading(true);
     setError("");
     try {
       const txid = await invoke<string>("send_taproot_asset", {
-        address: sendAddress,
-        feeRateSatVb: Number(sendFee) || 0,
+        address,
+        feeRateSatVb: rate,
       });
       setSendTxid(txid);
       notify(t("notifications.paymentSent"), "success");
@@ -619,15 +670,50 @@ export function TaprootAssets({ onBack }: TaprootAssetsProps) {
     }
   }
 
+  // Step 1: decode the invoice for this asset and show the summary.
   async function payLnInvoice() {
     if (!lnPayReq || !lnAssetId) return;
+    setError("");
+    try {
+      const d = await invoke<DecodedAssetInvoice>("decode_asset_invoice", {
+        payReq: lnPayReq,
+        assetId: lnAssetId,
+      });
+      setLnDecoded(d);
+      const payReq = lnPayReq;
+      const assetId = lnAssetId;
+      const peer = lnPeer;
+      setReview({
+        title: t("review.tapLnTitle"),
+        message: t("review.tapLnMessage"),
+        details: [
+          { label: t("review.recipient"), value: d.destination, mono: true },
+          { label: t("review.description"), value: d.description || t("review.none") },
+          { label: t("review.asset"), value: assetId, mono: true },
+          { label: t("review.assetAmount"), value: d.asset_amount.toLocaleString() },
+          { label: t("review.satValue"), value: fmtSats(d.sat_amount) },
+          {
+            label: t("review.network"),
+            value: fill(t("review.lightningOn"), {
+              network: nodeInfo ? networkLabel(t, nodeInfo.network) : t("review.unknownNetwork"),
+            }),
+          },
+        ],
+        onConfirm: () => doPayLnInvoice(payReq, assetId, peer),
+      });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function doPayLnInvoice(payReq: string, assetId: string, peer: string) {
     setLoading(true);
     setError("");
     try {
       const status = await invoke<string>("pay_asset_invoice", {
-        payReq: lnPayReq,
-        assetId: lnAssetId,
-        peerPubkey: lnPeer,
+        payReq,
+        assetId,
+        peerPubkey: peer,
       });
       notify(`Paiement: ${status}`, status === "Succeeded" ? "success" : "error");
       setLnPayReq("");
@@ -1397,6 +1483,22 @@ export function TaprootAssets({ onBack }: TaprootAssetsProps) {
           doConnect(password);
         }}
         onCancel={() => setPasswordPromptOpen(false)}
+      />
+
+      <ConfirmModal
+        open={!!review}
+        title={review?.title ?? ""}
+        message={review?.message ?? ""}
+        details={review?.details}
+        warning={review?.warning}
+        ackLabel={review?.warning ? t("review.highFeeAck") : undefined}
+        confirmVariant={review?.warning ? "danger" : "primary"}
+        onConfirm={() => {
+          const r = review;
+          setReview(null);
+          r?.onConfirm();
+        }}
+        onCancel={() => setReview(null)}
       />
     </div>
   );

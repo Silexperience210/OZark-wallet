@@ -121,6 +121,8 @@ pub fn run() {
             commands::get_balance,
             commands::sync_wallet_command,
             commands::send_onchain,
+            commands::preview_onchain_send,
+            commands::estimate_ark_send_fee,
             commands::get_ark_address_command,
             commands::get_arkade_address_command,
             commands::sync_ark_wallet_command,

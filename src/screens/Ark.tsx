@@ -20,7 +20,9 @@ import { scanQrCode } from "../lib/scan";
 import { QRImage } from "../components/QRImage";
 import { useNotification } from "../contexts/NotificationContext";
 import { useI18n } from "../i18n/I18nContext";
-import { ConfirmModal } from "../components/ConfirmModal";
+import { ConfirmModal, type ConfirmDetail } from "../components/ConfirmModal";
+import { fmtSats, networkLabel } from "../lib/sendSummary";
+import { fill } from "../i18n/strings";
 import { PasswordPrompt } from "../components/PasswordPrompt";
 
 interface ArkProps {
@@ -143,6 +145,8 @@ export function Ark({ onBack }: ArkProps) {
     open: boolean;
     title: string;
     message: string;
+    details?: ConfirmDetail[];
+    variant?: "primary" | "danger";
     onConfirm: () => void;
   }>({ open: false, title: "", message: "", onConfirm: () => {} });
   const [passwordPromptOpen, setPasswordPromptOpen] = useState(false);
@@ -462,19 +466,55 @@ export function Ark({ onBack }: ArkProps) {
     });
   }
 
+  // Mandatory summary (destination, amount, Bark's fee, network) before sending.
   async function sendArk() {
     if (!sendAddress || !sendAmount) return;
     const amount = Number(sendAmount);
     if (!Number.isInteger(amount) || amount <= 0) {
-      setError("Montant invalide");
+      setError(t("review.invalidAmount"));
       return;
     }
+    const address = sendAddress.trim();
+    setError("");
+    let feeLine = t("review.unknownFee");
+    let totalLine = "";
+    try {
+      const est = await invoke<{ fee_sats: number; total_sats: number }>("estimate_ark_send_fee", {
+        kind: "ark",
+        amountSats: amount,
+      });
+      feeLine = fill(t("review.barkEstimate"), { fee: fmtSats(est.fee_sats) });
+      totalLine = fmtSats(est.total_sats);
+    } catch (e) {
+      console.error("fee estimate error:", e);
+    }
+    const details: ConfirmDetail[] = [
+      { label: t("review.destination"), value: address, mono: true },
+      { label: t("review.amount"), value: fmtSats(amount) },
+      { label: t("review.fee"), value: feeLine },
+    ];
+    if (totalLine) details.push({ label: t("review.total"), value: totalLine });
+    details.push({
+      label: t("review.network"),
+      value: fill(t("review.arkOn"), { network: networkLabel(t, config.network) }),
+    });
+    setConfirm({
+      open: true,
+      title: t("review.arkTitle"),
+      message: t("review.arkMessage"),
+      details,
+      variant: "primary",
+      onConfirm: () => doSendArk(address, amount),
+    });
+  }
+
+  async function doSendArk(address: string, amount: number) {
     setLoading(true);
     setError("");
     setSendResult("");
     try {
       const result = await invoke<string>("send_ark_payment", {
-        address: sendAddress,
+        address,
         amountSats: amount,
       });
       setSendResult(result);
@@ -1090,7 +1130,8 @@ export function Ark({ onBack }: ArkProps) {
         open={confirm.open}
         title={confirm.title}
         message={confirm.message}
-        confirmVariant="danger"
+        details={confirm.details}
+        confirmVariant={confirm.variant ?? "danger"}
         onConfirm={() => {
           setConfirm((c) => ({ ...c, open: false }));
           confirm.onConfirm();

@@ -451,6 +451,8 @@ pub async fn send_onchain(
     address: String,
     amount_sats: u64,
     fee_rate: u64,
+    max_fee_sats: u64,
+    allow_high_fee: Option<bool>,
 ) -> Result<String, String> {
     let wallet = {
         let guard = state.onchain.lock().map_err(|e| e.to_string())?;
@@ -460,7 +462,33 @@ pub async fn send_onchain(
         let guard = state.onchain_db_path.lock().map_err(|e| e.to_string())?;
         guard.as_ref().cloned().ok_or("Wallet not unlocked")?
     };
-    onchain::send_to_address(&wallet, &db_path, &address, amount_sats, fee_rate)
+    onchain::send_to_address(
+        &wallet,
+        &db_path,
+        &address,
+        amount_sats,
+        fee_rate,
+        max_fee_sats,
+        allow_high_fee.unwrap_or(false),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Build the on-chain send without signing it and return what the user must
+/// confirm: destination, amount, real fee, network and a high-fee warning.
+#[command]
+pub async fn preview_onchain_send(
+    state: State<'_, WalletState>,
+    address: String,
+    amount_sats: u64,
+    fee_rate: u64,
+) -> Result<onchain::OnchainSendPreview, String> {
+    let wallet = {
+        let guard = state.onchain.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    onchain::preview_send(&wallet, &address, amount_sats, fee_rate)
         .await
         .map_err(|e| e.to_string())
 }
@@ -526,17 +554,78 @@ pub async fn get_ark_balance_details_command(
     service.balance_details().await
 }
 
+/// Amount a Lightning payment will send, checked against the amount the user
+/// confirmed in the summary: an invoice without an amount needs one from the
+/// user, an invoice with an amount must not be overridden, and the confirmed
+/// figure must be the one paid.
+pub(crate) fn check_lightning_confirmation(
+    invoice_amount_sats: Option<u64>,
+    user_amount_sats: Option<u64>,
+    confirmed_amount_sats: u64,
+) -> Result<u64, String> {
+    let amount = match (invoice_amount_sats, user_amount_sats) {
+        (Some(inv), Some(user)) if inv != user => {
+            return Err(format!(
+                "la facture demande {inv} sat, montant saisi {user} sat : rien n'a été payé"
+            ))
+        }
+        (Some(inv), _) => inv,
+        (None, Some(user)) => user,
+        (None, None) => {
+            return Err("facture sans montant : indique le montant à payer".to_string())
+        }
+    };
+    if amount == 0 {
+        return Err("montant nul : rien n'a été payé".to_string());
+    }
+    if amount != confirmed_amount_sats {
+        return Err(format!(
+            "montant à payer {amount} sat différent du montant confirmé \
+             {confirmed_amount_sats} sat : rien n'a été payé"
+        ));
+    }
+    Ok(amount)
+}
+
 #[command]
 pub async fn pay_lightning_invoice(
     state: State<'_, WalletState>,
     invoice: String,
     amount_sats: Option<u64>,
+    confirmed_amount_sats: u64,
 ) -> Result<String, String> {
+    use bark::lightning_invoice::Bolt11Invoice;
+    let decoded = invoice
+        .trim()
+        .parse::<Bolt11Invoice>()
+        .map_err(|e| format!("invalid lightning invoice: {e}"))?;
+    if decoded.is_expired() {
+        return Err("facture expirée : rien n'a été payé".to_string());
+    }
+    check_lightning_confirmation(
+        decoded.amount_milli_satoshis().map(|m| m.div_ceil(1000)),
+        amount_sats,
+        confirmed_amount_sats,
+    )?;
     let service = {
         let guard = state.ark.lock().map_err(|e| e.to_string())?;
         guard.as_ref().cloned().ok_or("Wallet not unlocked")?
     };
     service.pay_lightning_invoice(invoice, amount_sats).await
+}
+
+/// Server fee Bark expects for a Lightning or Ark send, for the confirmation.
+#[command]
+pub async fn estimate_ark_send_fee(
+    state: State<'_, WalletState>,
+    kind: ark::service::SendKind,
+    amount_sats: u64,
+) -> Result<ark::service::SendFeeEstimate, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.estimate_send_fee(kind, amount_sats).await
 }
 
 #[derive(serde::Serialize)]
@@ -545,22 +634,34 @@ pub struct DecodedInvoice {
     pub is_expired: bool,
     pub expiry_seconds: u64,
     pub payment_hash: String,
+    /// Network the invoice is for ("bitcoin", "signet", "regtest"…).
+    pub network: String,
+    pub description: Option<String>,
+    /// Recipient node id (hex).
+    pub payee: String,
 }
 
 /// Decode a BOLT11 invoice without spending, so the UI (and deep-link handler)
 /// can show and validate the amount/expiry before the user pays.
 #[command]
 pub fn decode_lightning_invoice(invoice: String) -> Result<DecodedInvoice, String> {
-    use bark::lightning_invoice::Bolt11Invoice;
+    use bark::lightning_invoice::{Bolt11Invoice, Bolt11InvoiceDescriptionRef};
     let inv = invoice
         .trim()
         .parse::<Bolt11Invoice>()
         .map_err(|e| format!("invalid lightning invoice: {e}"))?;
+    let description = match inv.description() {
+        Bolt11InvoiceDescriptionRef::Direct(d) => Some(d.to_string()),
+        Bolt11InvoiceDescriptionRef::Hash(_) => None,
+    };
     Ok(DecodedInvoice {
-        amount_sats: inv.amount_milli_satoshis().map(|m| m / 1000),
+        amount_sats: inv.amount_milli_satoshis().map(|m| m.div_ceil(1000)),
         is_expired: inv.is_expired(),
         expiry_seconds: inv.expiry_time().as_secs(),
         payment_hash: inv.payment_hash().to_string(),
+        network: inv.network().to_string(),
+        description,
+        payee: inv.get_payee_pub_key().to_string(),
     })
 }
 
@@ -1335,6 +1436,19 @@ pub fn get_tapd_defaults() -> Result<TapdDefaults, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lightning_payment_must_match_confirmed_amount() {
+        assert_eq!(check_lightning_confirmation(Some(1_000), None, 1_000), Ok(1_000));
+        assert_eq!(check_lightning_confirmation(None, Some(500), 500), Ok(500));
+        // Shown 100 sat, invoice asks 500 000: refused.
+        assert!(check_lightning_confirmation(Some(500_000), None, 100).is_err());
+        // User amount overriding the invoice amount: refused.
+        assert!(check_lightning_confirmation(Some(1_000), Some(2_000), 2_000).is_err());
+        // No amount anywhere, or zero: refused.
+        assert!(check_lightning_confirmation(None, None, 0).is_err());
+        assert!(check_lightning_confirmation(None, Some(0), 0).is_err());
+    }
 
     #[test]
     fn test_parse_network() {

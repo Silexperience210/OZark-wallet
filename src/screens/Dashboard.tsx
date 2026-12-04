@@ -25,6 +25,9 @@ import { useI18n } from "../i18n/I18nContext";
 import { useNotification } from "../contexts/NotificationContext";
 import { MainnetBanner } from "../components/MainnetBanner";
 import { PasswordPrompt } from "../components/PasswordPrompt";
+import { ConfirmModal, type ConfirmDetail } from "../components/ConfirmModal";
+import { fmtSats, networkLabel } from "../lib/sendSummary";
+import { fill } from "../i18n/strings";
 import { classifyPaymentInput } from "../lib/paymentInput";
 
 interface DashboardProps {
@@ -68,6 +71,12 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
   const [passwordPromptOpen, setPasswordPromptOpen] = useState(false);
   const [fiatRate, setFiatRate] = useState<{ EUR: number; USD: number } | null>(null);
   const [smartInput, setSmartInput] = useState("");
+  // Mandatory summary before any on-chain send.
+  const [sendReview, setSendReview] = useState<{
+    details: ConfirmDetail[];
+    warning?: string;
+    params: { address: string; amountSats: number; feeRate: number; maxFeeSats: number; allowHighFee: boolean };
+  } | null>(null);
 
   function smartSend() {
     const s = smartInput.trim();
@@ -220,17 +229,76 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
     }
   }
 
-  async function sendOnchain() {
+  // Step 1: build the transaction without signing it and show the summary.
+  async function reviewOnchain() {
     if (!sendAddress || !sendAmount) return;
+    const amount = Number(sendAmount);
+    const feeRate = Number(sendFee);
+    if (!Number.isInteger(amount) || amount <= 0) {
+      setError(t("review.invalidAmount"));
+      return;
+    }
+    if (!Number.isInteger(feeRate) || feeRate <= 0) {
+      setError(t("review.invalidFeeRate"));
+      return;
+    }
     setLoading(true);
     setError("");
     setSendTxid("");
     try {
-      const txid = await invoke<string>("send_onchain", {
-        address: sendAddress,
-        amountSats: Number(sendAmount),
-        feeRate: Number(sendFee),
+      const p = await invoke<{
+        address: string;
+        network: string;
+        amount_sats: number;
+        fee_sats: number;
+        fee_rate_sat_vb: number;
+        total_sats: number;
+        inputs: number;
+        high_fee_warning: string | null;
+      }>("preview_onchain_send", { address: sendAddress, amountSats: amount, feeRate });
+      const details: ConfirmDetail[] = [
+        { label: t("review.destination"), value: p.address, mono: true },
+        { label: t("review.amount"), value: fmtSats(p.amount_sats) },
+        {
+          label: t("review.fee"),
+          value: fill(t("review.feeAtRate"), { fee: fmtSats(p.fee_sats), rate: p.fee_rate_sat_vb }),
+        },
+        { label: t("review.total"), value: fmtSats(p.total_sats) },
+        { label: t("review.network"), value: networkLabel(t, p.network) },
+      ];
+      if (feeHint) {
+        details.push({ label: t("review.feeRateNow"), value: fill(t("review.rates"), feeHint) });
+      }
+      setSendReview({
+        details,
+        warning: p.high_fee_warning
+          ? fill(t("review.highFee"), { detail: p.high_fee_warning })
+          : undefined,
+        params: {
+          address: p.address,
+          amountSats: p.amount_sats,
+          feeRate: p.fee_rate_sat_vb,
+          maxFeeSats: p.fee_sats,
+          allowHighFee: !!p.high_fee_warning,
+        },
       });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Step 2: the user confirmed the summary — sign and broadcast exactly that.
+  async function sendOnchain() {
+    if (!sendReview) return;
+    const params = sendReview.params;
+    setSendReview(null);
+    setLoading(true);
+    setError("");
+    setSendTxid("");
+    try {
+      const txid = await invoke<string>("send_onchain", params);
       setSendTxid(txid);
       setSendAddress("");
       setSendAmount("");
@@ -607,7 +675,7 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
             </div>
           )}
           <div style={{ display: "flex", gap: "10px" }}>
-            <button type="button" className="btn btn-primary" onClick={sendOnchain} disabled={loading || !sendAddress || !sendAmount}>
+            <button type="button" className="btn btn-primary" onClick={reviewOnchain} disabled={loading || !sendAddress || !sendAmount}>
               <Send size={16} /> {t("send")}
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => setShowSend(false)}>
@@ -623,6 +691,19 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
       )}
 
       {error && <div className="error" style={{ marginBottom: "12px" }}>{error}</div>}
+
+      <ConfirmModal
+        open={!!sendReview}
+        title={t("review.onchainTitle")}
+        message={t("review.onchainMessage")}
+        details={sendReview?.details}
+        warning={sendReview?.warning}
+        ackLabel={sendReview?.warning ? t("review.highFeeAck") : undefined}
+        confirmText={t("review.onchainConfirm")}
+        confirmVariant={sendReview?.warning ? "danger" : "primary"}
+        onConfirm={sendOnchain}
+        onCancel={() => setSendReview(null)}
+      />
 
       <PasswordPrompt
         open={passwordPromptOpen}

@@ -37,6 +37,11 @@ enum Request {
     ChainInfo {
         respond: oneshot::Sender<Result<ChainInfo, String>>,
     },
+    EstimateSendFee {
+        kind: SendKind,
+        amount_sats: u64,
+        respond: oneshot::Sender<Result<SendFeeEstimate, String>>,
+    },
     PayLightningInvoice {
         invoice: String,
         amount_sats: Option<u64>,
@@ -162,6 +167,23 @@ pub struct ChainInfo {
     pub fee_fast_sat_vb: u64,
     pub fee_regular_sat_vb: u64,
     pub fee_slow_sat_vb: u64,
+}
+
+/// Kind of Ark-side send whose server fee is estimated before confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendKind {
+    Lightning,
+    Ark,
+}
+
+/// Server fee Bark expects for a send of `amount_sats` (shown in the
+/// confirmation before paying).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SendFeeEstimate {
+    pub amount_sats: u64,
+    pub fee_sats: u64,
+    pub total_sats: u64,
 }
 
 /// Round a fee rate up to whole sat/vB, never below 1 (relay minimum).
@@ -515,6 +537,33 @@ impl ArkService {
                                     rates.regular,
                                     rates.slow,
                                 ))
+                            }
+                            .await;
+                            let _ = respond.send(res);
+                        }
+                        Request::EstimateSendFee {
+                            kind,
+                            amount_sats,
+                            respond,
+                        } => {
+                            let res = async {
+                                let wallet = wallet.lock().await;
+                                if amount_sats > Amount::MAX_MONEY.to_sat() {
+                                    return Err(format!("amount exceeds maximum: {amount_sats}"));
+                                }
+                                let amount = Amount::from_sat(amount_sats);
+                                let est = match kind {
+                                    SendKind::Lightning => {
+                                        wallet.estimate_lightning_send_fee(amount).await
+                                    }
+                                    SendKind::Ark => wallet.estimate_arkoor_payment_fee(amount).await,
+                                }
+                                .map_err(|e| format!("{e:#}"))?;
+                                Ok::<_, String>(SendFeeEstimate {
+                                    amount_sats,
+                                    fee_sats: est.fee.to_sat(),
+                                    total_sats: amount_sats.saturating_add(est.fee.to_sat()),
+                                })
                             }
                             .await;
                             let _ = respond.send(res);
@@ -1054,6 +1103,22 @@ impl ArkService {
         self.tx
             .send(Request::PayLightningInvoice {
                 invoice,
+                amount_sats,
+                respond,
+            })
+            .map_err(|_| "ark service stopped")?;
+        rx.await.map_err(|_| "ark service dropped response")?
+    }
+
+    pub async fn estimate_send_fee(
+        &self,
+        kind: SendKind,
+        amount_sats: u64,
+    ) -> Result<SendFeeEstimate, String> {
+        let (respond, rx) = oneshot::channel();
+        self.tx
+            .send(Request::EstimateSendFee {
+                kind,
                 amount_sats,
                 respond,
             })
