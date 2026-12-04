@@ -67,9 +67,11 @@ pub fn gateway_pubkey(state: State<'_, WalletState>) -> Result<Value, String> {
     let guard = state.nostr.lock().map_err(|e| e.to_string())?;
     let keys = guard.as_ref().ok_or("wallet is locked")?;
     let pk = keys.public_key();
+    // Encoding a public key cannot fail (error type `Infallible` in nostr 0.44).
+    let Ok(npub) = pk.to_bech32();
     Ok(json!({
         "hex": pk.to_hex(),
-        "npub": pk.to_bech32().map_err(|e| e.to_string())?,
+        "npub": npub,
     }))
 }
 

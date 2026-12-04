@@ -26,9 +26,11 @@ pub fn keys_from_mnemonic(mnemonic: &str) -> Result<Keys, String> {
 /// Public identity summary for a keypair.
 pub fn identity(keys: &Keys) -> Result<NostrIdentity, String> {
     let pk = keys.public_key();
+    // Encoding a public key cannot fail (error type `Infallible` in nostr 0.44).
+    let Ok(npub) = pk.to_bech32();
     Ok(NostrIdentity {
         pubkey_hex: pk.to_hex(),
-        npub: pk.to_bech32().map_err(|e| e.to_string())?,
+        npub,
     })
 }
 
