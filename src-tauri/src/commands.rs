@@ -116,8 +116,12 @@ async fn initialize_wallet_state(
         let w = state.onchain.lock().map_err(|e| e.to_string())?;
         let p = state.onchain_db_path.lock().map_err(|e| e.to_string())?;
         (
-            w.as_ref().cloned().ok_or("on-chain wallet not initialized")?,
-            p.as_ref().cloned().ok_or("on-chain wallet not initialized")?,
+            w.as_ref()
+                .cloned()
+                .ok_or("on-chain wallet not initialized")?,
+            p.as_ref()
+                .cloned()
+                .ok_or("on-chain wallet not initialized")?,
         )
     };
     let ark_handle = tauri::async_runtime::spawn(async move {
@@ -571,9 +575,7 @@ pub(crate) fn check_lightning_confirmation(
         }
         (Some(inv), _) => inv,
         (None, Some(user)) => user,
-        (None, None) => {
-            return Err("facture sans montant : indique le montant à payer".to_string())
-        }
+        (None, None) => return Err("facture sans montant : indique le montant à payer".to_string()),
     };
     if amount == 0 {
         return Err("montant nul : rien n'a été payé".to_string());
@@ -1439,7 +1441,10 @@ mod tests {
 
     #[test]
     fn lightning_payment_must_match_confirmed_amount() {
-        assert_eq!(check_lightning_confirmation(Some(1_000), None, 1_000), Ok(1_000));
+        assert_eq!(
+            check_lightning_confirmation(Some(1_000), None, 1_000),
+            Ok(1_000)
+        );
         assert_eq!(check_lightning_confirmation(None, Some(500), 500), Ok(500));
         // Shown 100 sat, invoice asks 500 000: refused.
         assert!(check_lightning_confirmation(Some(500_000), None, 100).is_err());

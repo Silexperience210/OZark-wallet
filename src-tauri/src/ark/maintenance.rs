@@ -140,9 +140,27 @@ mod tests {
 
     #[test]
     fn plan_follows_bark_report() {
-        assert_eq!(plan(0, false), Plan { refresh: false, progress_exits: false });
-        assert_eq!(plan(3, false), Plan { refresh: true, progress_exits: false });
-        assert_eq!(plan(0, true), Plan { refresh: false, progress_exits: true });
+        assert_eq!(
+            plan(0, false),
+            Plan {
+                refresh: false,
+                progress_exits: false
+            }
+        );
+        assert_eq!(
+            plan(3, false),
+            Plan {
+                refresh: true,
+                progress_exits: false
+            }
+        );
+        assert_eq!(
+            plan(0, true),
+            Plan {
+                refresh: false,
+                progress_exits: true
+            }
+        );
     }
 
     #[test]
@@ -155,7 +173,11 @@ mod tests {
 
     #[test]
     fn status_serializes_for_ui() {
-        let s = MaintenanceStatus { passes: 2, last_errors: vec!["x".into()], ..Default::default() };
+        let s = MaintenanceStatus {
+            passes: 2,
+            last_errors: vec!["x".into()],
+            ..Default::default()
+        };
         let j = serde_json::to_value(&s).unwrap();
         assert_eq!(j["passes"], 2);
         assert_eq!(j["last_errors"][0], "x");

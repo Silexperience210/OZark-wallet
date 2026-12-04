@@ -134,9 +134,15 @@ mod tests {
             user: Some("u".into()),
             pass: Some("p".into()),
         };
-        assert!(matches!(b.auth().unwrap(), bitcoin_ext::rpc::Auth::CookieFile(_)));
+        assert!(matches!(
+            b.auth().unwrap(),
+            bitcoin_ext::rpc::Auth::CookieFile(_)
+        ));
         b.cookiefile = None;
-        assert!(matches!(b.auth().unwrap(), bitcoin_ext::rpc::Auth::UserPass(..)));
+        assert!(matches!(
+            b.auth().unwrap(),
+            bitcoin_ext::rpc::Auth::UserPass(..)
+        ));
         b.pass = None;
         assert!(b.auth().is_err());
     }

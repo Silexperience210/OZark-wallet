@@ -1293,7 +1293,10 @@ mod tests {
         let c = ChainInfo::new(Network::Signet, Ok(812_345), r(5_000), r(625), r(0));
         assert_eq!(c.network, "signet");
         assert_eq!(c.tip_height, Some(812_345));
-        assert_eq!((c.fee_fast_sat_vb, c.fee_regular_sat_vb, c.fee_slow_sat_vb), (20, 3, 1));
+        assert_eq!(
+            (c.fee_fast_sat_vb, c.fee_regular_sat_vb, c.fee_slow_sat_vb),
+            (20, 3, 1)
+        );
         let c = ChainInfo::new(Network::Regtest, Err("down".into()), r(250), r(250), r(250));
         assert_eq!(c.tip_height, None);
         assert_eq!(c.tip_error.as_deref(), Some("down"));
@@ -1314,7 +1317,10 @@ mod tests {
         };
         let d = ArkBalanceDetails::from(&b);
         assert_eq!(d.spendable_sats, 10_000);
-        assert_eq!(d.pending_sats, 300 + 400 + 5_000 + 7_000 + 20_000 + 600 + 800);
+        assert_eq!(
+            d.pending_sats,
+            300 + 400 + 5_000 + 7_000 + 20_000 + 600 + 800
+        );
         assert_eq!(d.total_sats, 10_000 + 2_000 + d.pending_sats);
         // The old OZark balance (spendable only) missed all of this:
         assert!(d.total_sats > d.spendable_sats + d.needs_refresh_sats);

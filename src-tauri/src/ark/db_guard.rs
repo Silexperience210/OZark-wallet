@@ -94,9 +94,12 @@ fn backup_path(db_path: &Path, from: i64) -> PathBuf {
         .unwrap_or_else(|| "ozark-wallet.db".into());
     let mut n = 0u32;
     loop {
-        let suffix = if n == 0 { String::new() } else { format!("-{n}") };
-        let candidate =
-            db_path.with_file_name(format!("{name}.schema{from}-{stamp}{suffix}.bak"));
+        let suffix = if n == 0 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let candidate = db_path.with_file_name(format!("{name}.schema{from}-{stamp}{suffix}.bak"));
         if !candidate.exists() {
             return candidate;
         }
@@ -191,10 +194,12 @@ mod tests {
              CREATE TABLE marker (v TEXT);",
         )
         .unwrap();
-        conn.execute("INSERT INTO migrations (value) VALUES (0)", []).unwrap();
+        conn.execute("INSERT INTO migrations (value) VALUES (0)", [])
+            .unwrap();
         conn.execute("INSERT INTO migrations (value) VALUES (?1)", [version])
             .unwrap();
-        conn.execute("INSERT INTO marker (v) VALUES ('funds')", []).unwrap();
+        conn.execute("INSERT INTO marker (v) VALUES ('funds')", [])
+            .unwrap();
     }
 
     #[test]
@@ -231,7 +236,11 @@ mod tests {
         assert_eq!(p.state, DbState::NeedsMigration { from: 34 });
         let backup = p.backup.clone().expect("backup taken");
         assert!(backup.exists());
-        assert_eq!(std::fs::read(&db).unwrap(), before, "source must not change");
+        assert_eq!(
+            std::fs::read(&db).unwrap(),
+            before,
+            "source must not change"
+        );
 
         // The backup is a usable database with the same content.
         let conn = Connection::open(&backup).unwrap();
@@ -270,11 +279,18 @@ mod tests {
         std::fs::copy(&src, &db).unwrap();
 
         let p = prepare(&db).unwrap();
-        assert_eq!(p.state, DbState::NeedsMigration { from: BARK_0_2_SCHEMA_VERSION });
+        assert_eq!(
+            p.state,
+            DbState::NeedsMigration {
+                from: BARK_0_2_SCHEMA_VERSION
+            }
+        );
         let backup = p.backup.clone().unwrap();
 
         let client = bark::persist::sqlite::SqliteClient::open(&db).unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         let props = rt
             .block_on(client.read_properties())
             .unwrap()
@@ -283,8 +299,14 @@ mod tests {
         assert_eq!(inspect(&db).unwrap(), DbState::UpToDate);
         // The backup is still at the 0.2.x schema.
         let conn = Connection::open(&backup).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), Some(BARK_0_2_SCHEMA_VERSION));
-        println!("migrated 34 -> {BARK_SCHEMA_VERSION}, fingerprint {}", props.fingerprint);
+        assert_eq!(
+            schema_version(&conn).unwrap(),
+            Some(BARK_0_2_SCHEMA_VERSION)
+        );
+        println!(
+            "migrated 34 -> {BARK_SCHEMA_VERSION}, fingerprint {}",
+            props.fingerprint
+        );
     }
 
     /// Ties BARK_SCHEMA_VERSION to the bark-wallet actually linked: a fresh

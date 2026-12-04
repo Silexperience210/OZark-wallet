@@ -313,7 +313,9 @@ async fn build_unsigned(
     }
     if fee_rate == 0 || fee_rate > MAX_FEE_RATE_SAT_VB {
         return Err(OnchainError::Bdk(
-            check_fee(amount_sats, 0, fee_rate).err().unwrap_or_default(),
+            check_fee(amount_sats, 0, fee_rate)
+                .err()
+                .unwrap_or_default(),
         ));
     }
     let amount = Amount::from_sat(amount_sats);
@@ -373,8 +375,7 @@ pub async fn preview_send(
             }
         }
     }
-    let high_fee_warning =
-        check_fee(amount_sats, fee_sats, fee_rate).map_err(OnchainError::Bdk)?;
+    let high_fee_warning = check_fee(amount_sats, fee_sats, fee_rate).map_err(OnchainError::Bdk)?;
     Ok(OnchainSendPreview {
         address: address.trim().to_string(),
         network: network.to_string(),
@@ -414,9 +415,9 @@ pub async fn send_to_address(
     } else {
         match check_fee(amount_sats, fee_sats, fee_rate) {
             Err(e) => Some(e),
-            Ok(Some(w)) if !allow_high_fee => {
-                Some(format!("{w} : confirmation explicite requise, rien n'a été envoyé"))
-            }
+            Ok(Some(w)) if !allow_high_fee => Some(format!(
+                "{w} : confirmation explicite requise, rien n'a été envoyé"
+            )),
             Ok(_) => None,
         }
     };
@@ -605,7 +606,10 @@ mod tests {
         use bitcoin::{
             transaction, BlockHash, OutPoint, ScriptBuf, Sequence, TxIn, TxOut, Txid, Witness,
         };
-        let spk = w.reveal_next_address(KeychainKind::External).address.script_pubkey();
+        let spk = w
+            .reveal_next_address(KeychainKind::External)
+            .address
+            .script_pubkey();
         let tx = bitcoin::Transaction {
             version: transaction::Version::TWO,
             lock_time: bitcoin::absolute::LockTime::ZERO,

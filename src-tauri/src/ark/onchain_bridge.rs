@@ -18,8 +18,6 @@ use std::sync::Arc;
 use anyhow::Context;
 use bark::chain::ChainSource;
 use bark::onchain::{CpfpError, MakeCpfpFees, OnchainWalletTrait};
-use bitcoin_ext::bdk::{CpfpInternalError, WalletExt};
-use bitcoin_ext::rpc::{Auth, BitcoinRpcClient};
 use bdk_wallet::chain::ChainPosition;
 use bdk_wallet::miniscript::descriptor::DescriptorSecretKey;
 use bdk_wallet::signer::{
@@ -27,6 +25,8 @@ use bdk_wallet::signer::{
 };
 use bdk_wallet::{KeychainKind, TxOrdering};
 use bitcoin::{Address, Amount, FeeRate, Network, Psbt, Script, Transaction, Txid};
+use bitcoin_ext::bdk::{CpfpInternalError, WalletExt};
+use bitcoin_ext::rpc::{Auth, BitcoinRpcClient};
 
 use crate::onchain::wallet::{build_descriptors, persist_wallet, sync_wallet, SharedWallet};
 
@@ -341,16 +341,25 @@ mod tests {
                 sequence: Sequence::MAX,
                 witness: Witness::new(),
             }],
-            output: vec![TxOut { value: Amount::from_sat(sats), script_pubkey: spk }],
+            output: vec![TxOut {
+                value: Amount::from_sat(sats),
+                script_pubkey: spk,
+            }],
         };
-        let block = BlockId { height, hash: BlockHash::all_zeros() };
+        let block = BlockId {
+            height,
+            hash: BlockHash::all_zeros(),
+        };
         let mut cp = w.latest_checkpoint();
         cp = cp.insert(block);
         let mut update = bdk_wallet::Update::default();
         update.chain = Some(cp);
         update.tx_update.txs.push(Arc::new(tx.clone()));
         update.tx_update.anchors.insert((
-            ConfirmationBlockTime { block_id: block, confirmation_time: 0 },
+            ConfirmationBlockTime {
+                block_id: block,
+                confirmation_time: 0,
+            },
             tx.compute_txid(),
         ));
         w.apply_update(update).unwrap();
@@ -381,13 +390,22 @@ mod tests {
         let path = tmp(tag);
         let w = crate::onchain::create_wallet(MNEMONIC, None, Network::Regtest, &path).unwrap();
         let shared: SharedWallet = Arc::new(tokio::sync::Mutex::new(w));
-        let b = OzarkOnchain::new(shared.clone(), path, MNEMONIC, Network::Regtest, OnchainSync::Esplora)
-            .unwrap();
+        let b = OzarkOnchain::new(
+            shared.clone(),
+            path,
+            MNEMONIC,
+            Network::Regtest,
+            OnchainSync::Esplora,
+        )
+        .unwrap();
         (b, shared)
     }
 
     fn rt() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
     }
 
     /// The CPFP child spends the parent's anchor plus a confirmed UTXO of the
@@ -396,7 +414,12 @@ mod tests {
     fn cpfp_spends_anchor_and_pays_package_fee() {
         let (mut b, shared) = bridge("cpfp");
         rt().block_on(async {
-            fund(&mut *shared.lock().await, KeychainKind::External, 100_000, 10);
+            fund(
+                &mut *shared.lock().await,
+                KeychainKind::External,
+                100_000,
+                10,
+            );
             let parent = exit_parent();
             let rate = FeeRate::from_sat_per_vb(5).unwrap();
             let child = b
@@ -405,7 +428,10 @@ mod tests {
                 .expect("cpfp");
             let anchor = OutPoint::new(parent.compute_txid(), 1);
             assert!(child.input.iter().any(|i| i.previous_output == anchor));
-            assert!(child.input.iter().all(|i| i.previous_output == anchor || !i.witness.is_empty()));
+            assert!(child
+                .input
+                .iter()
+                .all(|i| i.previous_output == anchor || !i.witness.is_empty()));
             let input_value = Amount::from_sat(100_000);
             let out: Amount = child.output.iter().map(|o| o.value).sum();
             let fee = input_value - out;
@@ -420,7 +446,12 @@ mod tests {
     fn cpfp_can_spend_change_output() {
         let (mut b, shared) = bridge("change");
         rt().block_on(async {
-            fund(&mut *shared.lock().await, KeychainKind::Internal, 80_000, 10);
+            fund(
+                &mut *shared.lock().await,
+                KeychainKind::Internal,
+                80_000,
+                10,
+            );
             let child = b
                 .make_signed_p2a_cpfp(
                     &exit_parent(),
@@ -442,6 +473,9 @@ mod tests {
                 MakeCpfpFees::Effective(FeeRate::from_sat_per_vb(2).unwrap()),
             ))
             .unwrap_err();
-        assert!(matches!(err, CpfpError::InsufficientConfirmedFunds { .. }), "{err:?}");
+        assert!(
+            matches!(err, CpfpError::InsufficientConfirmedFunds { .. }),
+            "{err:?}"
+        );
     }
 }

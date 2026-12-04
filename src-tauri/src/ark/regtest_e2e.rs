@@ -42,7 +42,16 @@ impl Chain {
     }
     fn send(&self, to: &Address, sats: u64) {
         self.miner
-            .send_to_address(to, Amount::from_sat(sats), None, None, None, None, None, None)
+            .send_to_address(
+                to,
+                Amount::from_sat(sats),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
             .unwrap();
     }
 }
@@ -94,7 +103,9 @@ async fn run() {
     let dir: PathBuf = std::env::temp_dir().join(format!("ozark-e2e-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     step(format!("datadir {}", dir.display()));
-    let mnemonic = crate::wallet::seed::generate_mnemonic(12).unwrap().to_string();
+    let mnemonic = crate::wallet::seed::generate_mnemonic(12)
+        .unwrap()
+        .to_string();
     let onchain_db = dir.join("ozark-onchain.db");
     let w = crate::onchain::create_wallet(&mnemonic, None, Network::Regtest, &onchain_db).unwrap();
     let onchain: SharedWallet = Arc::new(tokio::sync::Mutex::new(w));
@@ -125,7 +136,10 @@ async fn run() {
 
     // Chain info from Bark's chain source matches bitcoind.
     let ci = svc.chain_info().await.unwrap();
-    step(format!("chain info: {ci:?}, bitcoind height {}", chain.height()));
+    step(format!(
+        "chain info: {ci:?}, bitcoind height {}",
+        chain.height()
+    ));
     assert_eq!(ci.network, "regtest");
     assert_eq!(ci.tip_height.map(u64::from), Some(chain.height()));
 
@@ -140,7 +154,9 @@ async fn run() {
     chain.send(&addr, 300_000);
     chain.send(&addr, 200_000);
     chain.mine(2);
-    step(format!("funded on-chain wallet {addr} with 300k + 200k sat"));
+    step(format!(
+        "funded on-chain wallet {addr} with 300k + 200k sat"
+    ));
 
     // Board from the on-chain wallet.
     let board_txid = svc.board_from_onchain(150_000).await.expect("board");
@@ -216,7 +232,15 @@ async fn run() {
             st.pending_sats,
             st.claimable_sats,
             st.claimable_at_height,
-            st.exits.iter().map(|e| e.state.split(['(', ' ', '{']).next().unwrap_or("").to_string()).collect::<Vec<_>>()
+            st.exits
+                .iter()
+                .map(|e| e
+                    .state
+                    .split(['(', ' ', '{'])
+                    .next()
+                    .unwrap_or("")
+                    .to_string())
+                .collect::<Vec<_>>()
         );
         if summary != last {
             step(format!("iter {i} h={} {summary}", chain.height()));
@@ -239,7 +263,9 @@ async fn run() {
     let d = svc.balance_details().await.unwrap();
     step(format!("balance after claim: {d:?}"));
     let onchain_after = onchain.lock().await.balance().total().to_sat();
-    step(format!("on-chain wallet: before exit {onchain_before} sat, after claim {onchain_after} sat"));
+    step(format!(
+        "on-chain wallet: before exit {onchain_before} sat, after claim {onchain_after} sat"
+    ));
 }
 
 /// Automatic refresh: a VTXO close to expiry is refreshed by the maintenance
@@ -265,7 +291,11 @@ async fn run_auto_refresh() {
         Auth::UserPass(user.clone(), pass.clone()),
     )
     .unwrap();
-    assert_eq!(miner.get_blockchain_info().unwrap().chain, Network::Regtest, "regtest only");
+    assert_eq!(
+        miner.get_blockchain_info().unwrap().chain,
+        Network::Regtest,
+        "regtest only"
+    );
     let mine_to = miner
         .get_new_address(None, None)
         .unwrap()
@@ -276,7 +306,9 @@ async fn run_auto_refresh() {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("ozark-e2e-refresh-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mnemonic = crate::wallet::seed::generate_mnemonic(12).unwrap().to_string();
+    let mnemonic = crate::wallet::seed::generate_mnemonic(12)
+        .unwrap()
+        .to_string();
     let onchain_db = dir.join("ozark-onchain.db");
     let w = crate::onchain::create_wallet(&mnemonic, None, Network::Regtest, &onchain_db).unwrap();
     let onchain: SharedWallet = Arc::new(tokio::sync::Mutex::new(w));
@@ -333,7 +365,10 @@ async fn run_auto_refresh() {
     while chain.height() < target {
         chain.mine((target - chain.height()).min(500));
     }
-    step(format!("mined to {} (expiry {expiry}); reopening OZark", chain.height()));
+    step(format!(
+        "mined to {} (expiry {expiry}); reopening OZark",
+        chain.height()
+    ));
 
     let svc = open().await.expect("reopen");
     let mut done = None;
@@ -352,6 +387,13 @@ async fn run_auto_refresh() {
     let v = svc.list_vtxos().await.unwrap();
     step(format!("vtxos after maintenance: {v:?}"));
     assert!(m.vtxos_to_refresh >= 1, "Bark should have flagged the VTXO");
-    assert!(m.refreshed, "maintenance should have refreshed: {:?}", m.last_errors);
-    assert!(v.iter().all(|x| x.expiry_height as u64 > expiry), "new VTXO expires later");
+    assert!(
+        m.refreshed,
+        "maintenance should have refreshed: {:?}",
+        m.last_errors
+    );
+    assert!(
+        v.iter().all(|x| x.expiry_height as u64 > expiry),
+        "new VTXO expires later"
+    );
 }
