@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::ark::arkade_address::encode_arkade_address;
 use crate::ark::config::ArkConfig;
 use crate::ark::db_guard;
+use crate::ark::onchain_bridge::{OnchainSync, OzarkOnchain};
+use crate::onchain::SharedWallet;
 use crate::wallet::seed::validate_mnemonic;
 
 #[derive(Debug)]
@@ -64,6 +66,13 @@ enum Request {
     },
     SendOnchain {
         address: String,
+        amount_sats: u64,
+        respond: oneshot::Sender<Result<String, String>>,
+    },
+    EstimateExit {
+        respond: oneshot::Sender<Result<ExitCostEstimate, String>>,
+    },
+    BoardFromOnchain {
         amount_sats: u64,
         respond: oneshot::Sender<Result<String, String>>,
     },
@@ -124,6 +133,83 @@ pub struct ExitStatusSummary {
     pub total_sats: u64,
     pub claimable_sats: u64,
     pub exits: Vec<ExitVtxoSummary>,
+    /// Exit transactions waiting for a CPFP child (fee) before broadcast.
+    /// Non-zero for long means the on-chain wallet lacks confirmed funds.
+    pub awaiting_cpfp: usize,
+    /// Confirmed balance of the on-chain wallet, which pays the exit fees.
+    pub onchain_confirmed_sats: u64,
+    /// Block height at which every tracked exit becomes claimable, if known.
+    pub claimable_at_height: Option<u32>,
+}
+
+/// Estimated on-chain cost of a unilateral exit of the whole Ark balance,
+/// from Bark's `Exit::estimate_emergency_exit_fee`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExitCostEstimate {
+    pub vtxo_count: usize,
+    /// Sum of the VTXOs that would be exited.
+    pub exit_amount_sats: u64,
+    /// Fees to broadcast the exit transactions (CPFP), paid up front from the
+    /// confirmed on-chain balance. Includes Bark's safety margin.
+    pub broadcast_fee_sats: u64,
+    /// Fee of the final claim transaction, deducted from the exited amount.
+    pub claim_fee_sats: u64,
+    pub total_fee_sats: u64,
+    /// What reaches the on-chain wallet in the end: exited amount minus both fees.
+    pub net_recovered_sats: i64,
+    pub txs_to_broadcast: usize,
+    /// Fee rate used for the broadcast leg, rounded up to sat/vB.
+    pub fee_rate_sat_vb: u64,
+    pub onchain_confirmed_sats: u64,
+    /// Confirmed on-chain sats still missing to pay the broadcast fees.
+    pub onchain_shortfall_sats: u64,
+}
+
+impl ExitCostEstimate {
+    pub fn assess(
+        vtxo_count: usize,
+        exit_amount_sats: u64,
+        broadcast_fee_sats: u64,
+        claim_fee_sats: u64,
+        txs_to_broadcast: usize,
+        fee_rate_sat_vb: u64,
+        onchain_confirmed_sats: u64,
+    ) -> Self {
+        let total_fee_sats = broadcast_fee_sats.saturating_add(claim_fee_sats);
+        let net_recovered_sats = (exit_amount_sats as i128 - total_fee_sats as i128)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        Self {
+            vtxo_count,
+            exit_amount_sats,
+            broadcast_fee_sats,
+            claim_fee_sats,
+            total_fee_sats,
+            net_recovered_sats,
+            txs_to_broadcast,
+            fee_rate_sat_vb,
+            onchain_confirmed_sats,
+            onchain_shortfall_sats: broadcast_fee_sats.saturating_sub(onchain_confirmed_sats),
+        }
+    }
+}
+
+/// Advance every unilateral exit as far as possible: sync the on-chain wallet
+/// (to see fee funds and confirmations), then let Bark build and broadcast the
+/// CPFP children with OZark's on-chain wallet and move each exit forward.
+async fn progress_exits(wallet: &BarkWallet) -> Result<(), String> {
+    if let Err(e) = wallet.sync_onchain().await {
+        log::warn!("on-chain sync before exit progress failed: {e:#}");
+    }
+    wallet
+        .exit_mgr()
+        .progress_exits_with_cpfp(wallet, None)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(())
+}
+
+async fn confirmed_onchain_sats(onchain: &SharedWallet) -> u64 {
+    onchain.lock().await.balance().confirmed.to_sat()
 }
 
 /// Handle to an Ark wallet running on a dedicated single-threaded runtime.
@@ -140,10 +226,13 @@ impl ArkService {
         network: Network,
         db_path: PathBuf,
         ark_config: ArkConfig,
+        onchain: SharedWallet,
+        onchain_db_path: PathBuf,
     ) -> Result<Self, String> {
         let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
         let (init_tx, init_rx) = oneshot::channel::<Result<(), String>>();
 
+        let onchain_for_bark = onchain.clone();
         std::thread::spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -164,6 +253,25 @@ impl ArkService {
                     let mut config = Config::network_default(network);
                     config.server_address = ark_config.server_address;
                     config.esplora_address = ark_config.esplora_address;
+                    let mut onchain_sync = OnchainSync::Esplora;
+                    if let (None, Some(b)) = (&config.esplora_address, &ark_config.bitcoind) {
+                        let auth = b.auth()?;
+                        onchain_sync = OnchainSync::bitcoind(&b.address, auth)?;
+                        config.bitcoind_address = Some(b.address.clone());
+                        config.bitcoind_cookiefile = b.cookiefile.as_ref().map(PathBuf::from);
+                        config.bitcoind_user = b.user.clone();
+                        config.bitcoind_pass = b.pass.clone().map(Into::into);
+                    }
+                    // OZark's own BDK wallet pays exit fees (CPFP) and funds boards.
+                    let bridge = OzarkOnchain::new(
+                        onchain_for_bark,
+                        onchain_db_path,
+                        &mnemonic.to_string(),
+                        network,
+                        onchain_sync,
+                    )?;
+                    let bridge: Arc<tokio::sync::RwLock<dyn bark::onchain::OnchainWalletTrait>> =
+                        Arc::new(tokio::sync::RwLock::new(bridge));
                     #[allow(deprecated)]
                     {
                         config.server_access_token = ark_config.server_access_token;
@@ -194,7 +302,7 @@ impl ArkService {
                             run_daemon: false,
                             persister: Some(db),
                             lock_manager: Some(Box::new(MemoryLockManager::new())),
-                            onchain: None,
+                            onchain: Some(bridge),
                             create_if_not_exists: true,
                             create_without_server: false,
                             ..Default::default()
@@ -405,7 +513,7 @@ impl ArkService {
                             let res: Result<String, String> = Err(
                                 "board funding addresses were removed in bark-wallet 0.9 \
                                  (funding one before the server co-signs is unsafe); \
-                                 board from the on-chain wallet instead"
+                                 board from the on-chain wallet instead (board_onchain_command)"
                                     .to_string(),
                             );
                             let _ = respond.send(res);
@@ -529,6 +637,77 @@ impl ArkService {
                             .await;
                             let _ = respond.send(res);
                         }
+                        Request::EstimateExit { respond } => {
+                            let res = async {
+                                let wallet = wallet.lock().await;
+                                // Fresh fee rates from the chain source before pricing.
+                                if let Err(e) = wallet
+                                    .chain()
+                                    .update_fee_rates(wallet.config().fallback_fee_rate)
+                                    .await
+                                {
+                                    log::warn!("fee rate update failed: {e:#}");
+                                }
+                                // Same selection as start_exit_for_entire_wallet: unspent,
+                                // standard VTXOs not already exiting.
+                                let mut ids = Vec::new();
+                                let mut amount: u64 = 0;
+                                for v in wallet.vtxos().await.map_err(|e| e.to_string())? {
+                                    if wallet.exit_mgr().is_exiting(v.id()).await {
+                                        continue;
+                                    }
+                                    let standard = match wallet.get_full_vtxo(v.id()).await {
+                                        Ok(full) => full.check_standard().is_ok(),
+                                        Err(_) => false,
+                                    };
+                                    if !standard {
+                                        continue;
+                                    }
+                                    amount = amount.saturating_add(v.amount().to_sat());
+                                    ids.push(v.id());
+                                }
+                                if ids.is_empty() {
+                                    return Err("no Ark funds to exit; nothing to do".to_string());
+                                }
+                                let est = wallet
+                                    .exit_mgr()
+                                    .estimate_emergency_exit_fee(&ids, &wallet, None, None, None)
+                                    .await
+                                    .map_err(|e| format!("exit fee estimate failed: {e}"))?;
+                                Ok(ExitCostEstimate::assess(
+                                    ids.len(),
+                                    amount,
+                                    est.exit_broadcast_fee.to_sat(),
+                                    est.claim_fee.to_sat(),
+                                    est.txs_to_broadcast,
+                                    est.fee_rate.to_sat_per_vb_ceil(),
+                                    confirmed_onchain_sats(&onchain).await,
+                                ))
+                            }
+                            .await;
+                            let _ = respond.send(res);
+                        }
+                        Request::BoardFromOnchain {
+                            amount_sats,
+                            respond,
+                        } => {
+                            let res = async {
+                                let wallet = wallet.lock().await;
+                                if amount_sats > Amount::MAX_MONEY.to_sat() {
+                                    return Err(format!("amount exceeds maximum: {amount_sats}"));
+                                }
+                                if let Err(e) = wallet.sync_onchain().await {
+                                    log::warn!("on-chain sync before board failed: {e:#}");
+                                }
+                                let board = wallet
+                                    .board_amount(Amount::from_sat(amount_sats))
+                                    .await
+                                    .map_err(|e| format!("{e:#}"))?;
+                                Ok::<_, String>(board.funding_tx.compute_txid().to_string())
+                            }
+                            .await;
+                            let _ = respond.send(res);
+                        }
                         Request::StartExit { respond } => {
                             let res = async {
                                 let wallet = wallet.lock().await;
@@ -548,6 +727,10 @@ impl ArkService {
                                     .start_exit_for_entire_wallet()
                                     .await
                                     .map_err(|e| e.to_string())?;
+                                // Broadcast right away: CPFP from the on-chain wallet.
+                                if let Err(e) = progress_exits(&wallet).await {
+                                    log::warn!("exit started but first progress failed: {e}");
+                                }
                                 Ok::<_, String>(())
                             }
                             .await;
@@ -556,9 +739,7 @@ impl ArkService {
                         Request::SyncExits { respond } => {
                             let res = async {
                                 let wallet = wallet.lock().await;
-                                let w = &*wallet;
-                                wallet.exit_mgr().sync(w).await.map_err(|e| e.to_string())?;
-                                Ok::<_, String>(())
+                                progress_exits(&wallet).await
                             }
                             .await;
                             let _ = respond.send(res);
@@ -599,12 +780,26 @@ impl ArkService {
                                 // sum the exits that are still pending instead.
                                 let pending_sats = Some(pending_total);
 
+                                let awaiting_cpfp = wallet
+                                    .exit_mgr()
+                                    .exits_needing_cpfp()
+                                    .await
+                                    .iter()
+                                    .filter(|r| r.rbf_requirement.is_none())
+                                    .count();
                                 Ok::<_, String>(ExitStatusSummary {
                                     has_pending: wallet.exit_mgr().has_pending_exits().await,
                                     pending_sats,
                                     total_sats,
                                     claimable_sats,
                                     exits: summaries,
+                                    awaiting_cpfp,
+                                    onchain_confirmed_sats: confirmed_onchain_sats(&onchain).await,
+                                    claimable_at_height: wallet
+                                        .exit_mgr()
+                                        .all_claimable_at_height()
+                                        .await
+                                        .map(|h| h.to_u32()),
                                 })
                             }
                             .await;
@@ -613,11 +808,25 @@ impl ArkService {
                         Request::DrainExits { address, respond } => {
                             let res = async {
                                 let wallet = wallet.lock().await;
-                                let address = address
-                                    .parse::<bitcoin::Address<_>>()
-                                    .map_err(|e| format!("invalid bitcoin address: {e}"))?
-                                    .require_network(network)
-                                    .map_err(|e| format!("address network mismatch: {e}"))?;
+                                // No address given: claim to OZark's own on-chain wallet.
+                                let address = if address.trim().is_empty() {
+                                    let onchain = wallet
+                                        .onchain()
+                                        .ok_or("no on-chain wallet configured")?;
+                                    let addr = onchain
+                                        .write()
+                                        .await
+                                        .address()
+                                        .await
+                                        .map_err(|e| format!("{e:#}"))?;
+                                    addr
+                                } else {
+                                    address
+                                        .parse::<bitcoin::Address<_>>()
+                                        .map_err(|e| format!("invalid bitcoin address: {e}"))?
+                                        .require_network(network)
+                                        .map_err(|e| format!("address network mismatch: {e}"))?
+                                };
                                 let claimable = wallet.exit_mgr().list_claimable().await;
                                 if claimable.is_empty() {
                                     return Err("no claimable exits".into());
@@ -796,6 +1005,25 @@ impl ArkService {
         rx.await.map_err(|_| "ark service dropped response")?
     }
 
+    pub async fn estimate_exit(&self) -> Result<ExitCostEstimate, String> {
+        let (respond, rx) = oneshot::channel();
+        self.tx
+            .send(Request::EstimateExit { respond })
+            .map_err(|_| "ark service stopped")?;
+        rx.await.map_err(|_| "ark service dropped response")?
+    }
+
+    pub async fn board_from_onchain(&self, amount_sats: u64) -> Result<String, String> {
+        let (respond, rx) = oneshot::channel();
+        self.tx
+            .send(Request::BoardFromOnchain {
+                amount_sats,
+                respond,
+            })
+            .map_err(|_| "ark service stopped")?;
+        rx.await.map_err(|_| "ark service dropped response")?
+    }
+
     pub async fn start_exit(&self) -> Result<(), String> {
         let (respond, rx) = oneshot::channel();
         self.tx
@@ -826,5 +1054,35 @@ impl ArkService {
             .send(Request::DrainExits { address, respond })
             .map_err(|_| "ark service stopped")?;
         rx.await.map_err(|_| "ark service dropped response")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_estimate_with_enough_onchain_funds() {
+        let e = ExitCostEstimate::assess(2, 100_000, 3_000, 700, 4, 5, 50_000);
+        assert_eq!(e.total_fee_sats, 3_700);
+        assert_eq!(e.net_recovered_sats, 96_300);
+        assert_eq!(e.onchain_shortfall_sats, 0);
+    }
+
+    #[test]
+    fn exit_estimate_reports_shortfall_and_loss() {
+        // Small balance, high fees: the exit costs more than it recovers and
+        // the on-chain wallet cannot pay the broadcast fees yet.
+        let e = ExitCostEstimate::assess(1, 2_000, 4_500, 600, 3, 40, 1_000);
+        assert_eq!(e.onchain_shortfall_sats, 3_500);
+        assert_eq!(e.net_recovered_sats, -3_100);
+    }
+
+    #[test]
+    fn exit_estimate_never_overflows() {
+        let e = ExitCostEstimate::assess(1, u64::MAX, u64::MAX, u64::MAX, 1, 1, 0);
+        assert_eq!(e.total_fee_sats, u64::MAX);
+        assert_eq!(e.net_recovered_sats, 0);
+        assert_eq!(e.onchain_shortfall_sats, u64::MAX);
     }
 }

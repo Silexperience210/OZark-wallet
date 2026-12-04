@@ -169,6 +169,8 @@ pub fn run() {
             commands::refresh_ark_vtxos_command,
             commands::offboard_all_command,
             commands::send_ark_onchain_command,
+            commands::estimate_ark_exit_command,
+            commands::board_onchain_command,
             commands::start_ark_exit_command,
             commands::sync_ark_exits_command,
             commands::get_ark_exit_status_command,

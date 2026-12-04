@@ -48,6 +48,22 @@ interface ExitStatus {
   total_sats: number;
   claimable_sats: number;
   exits: ExitSummary[];
+  awaiting_cpfp: number;
+  onchain_confirmed_sats: number;
+  claimable_at_height?: number | null;
+}
+
+interface ExitCostEstimate {
+  vtxo_count: number;
+  exit_amount_sats: number;
+  broadcast_fee_sats: number;
+  claim_fee_sats: number;
+  total_fee_sats: number;
+  net_recovered_sats: number;
+  txs_to_broadcast: number;
+  fee_rate_sat_vb: number;
+  onchain_confirmed_sats: number;
+  onchain_shortfall_sats: number;
 }
 
 interface VtxoInfo {
@@ -65,7 +81,8 @@ export function Ark({ onBack }: ArkProps) {
   const [sendAddress, setSendAddress] = useState("");
   const [sendAmount, setSendAmount] = useState("");
   const [sendResult, setSendResult] = useState("");
-  const [boardAddress, setBoardAddress] = useState("");
+  const [boardAmount, setBoardAmount] = useState("");
+  const [boardResult, setBoardResult] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -155,18 +172,34 @@ export function Ark({ onBack }: ArkProps) {
     }
   }
 
-  async function fetchBoardAddress() {
-    setLoading(true);
-    setError("");
-    try {
-      const addr = await invoke<string>("get_board_funding_address");
-      setBoardAddress(addr);
-      notify("Adresse de board créée", "success");
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
+  // Bark 0.9 boards from the on-chain wallet (the bare funding address of
+  // Bark 0.2 was unsafe and has been removed).
+  function boardOnchain() {
+    const amount = Number(boardAmount);
+    if (!Number.isInteger(amount) || amount <= 0) {
+      setError("Montant invalide");
+      return;
     }
+    setConfirm({
+      open: true,
+      title: "Board on-chain → ARK",
+      message: `Envoyer ${amount.toLocaleString()} sats du portefeuille on-chain vers ARK (plus les frais de transaction) ?`,
+      onConfirm: async () => {
+        setLoading(true);
+        setError("");
+        setBoardResult("");
+        try {
+          const txid = await invoke<string>("board_onchain_command", { amountSats: amount });
+          setBoardResult(txid);
+          setBoardAmount("");
+          notify("Board lancé", "success");
+        } catch (e) {
+          setError(String(e));
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
   }
 
   async function loadConfig() {
@@ -278,11 +311,40 @@ export function Ark({ onBack }: ArkProps) {
     });
   }
 
-  function startExit() {
+  async function startExit() {
+    // Show the on-chain cost before anything is broadcast.
+    setLoading(true);
+    setError("");
+    let est: ExitCostEstimate;
+    try {
+      est = await invoke<ExitCostEstimate>("estimate_ark_exit_command");
+    } catch (e) {
+      setError(String(e));
+      setLoading(false);
+      return;
+    }
+    setLoading(false);
+    const fmt = (n: number) => n.toLocaleString();
+    const lines = [
+      t("ark.exitHint"),
+      "",
+      `VTXOs : ${est.vtxo_count} · montant : ${fmt(est.exit_amount_sats)} sats`,
+      `Frais de diffusion (CPFP, payés maintenant depuis l'on-chain) : ~${fmt(est.broadcast_fee_sats)} sats (${est.txs_to_broadcast} tx, ${est.fee_rate_sat_vb} sat/vB)`,
+      `Frais de récupération (déduits du montant) : ~${fmt(est.claim_fee_sats)} sats`,
+      `Récupéré au final : ~${fmt(est.net_recovered_sats)} sats`,
+    ];
+    if (est.onchain_shortfall_sats > 0) {
+      lines.push(
+        `⚠ Solde on-chain confirmé insuffisant : ${fmt(est.onchain_confirmed_sats)} sats, il manque ~${fmt(est.onchain_shortfall_sats)} sats. La sortie restera bloquée jusqu'à ce que ces fonds soient confirmés.`,
+      );
+    }
+    if (est.net_recovered_sats <= 0) {
+      lines.push("⚠ Les frais dépassent le montant : cette sortie coûte plus qu'elle ne rapporte.");
+    }
     setConfirm({
       open: true,
       title: t("ark.exitTitle"),
-      message: t("ark.exitHint"),
+      message: lines.join("\n"),
       onConfirm: async () => {
         setLoading(true);
         setError("");
@@ -344,11 +406,12 @@ export function Ark({ onBack }: ArkProps) {
   }
 
   function drainExits() {
-    if (!drainAddress || !exitStatus || exitStatus.claimable_sats === 0) return;
+    if (!exitStatus || exitStatus.claimable_sats === 0) return;
+    const dest = drainAddress || "votre portefeuille on-chain OZark";
     setConfirm({
       open: true,
       title: "Claim des exits",
-      message: `Claim ${exitStatus.claimable_sats.toLocaleString()} sats vers ${drainAddress} ?`,
+      message: `Claim ${exitStatus.claimable_sats.toLocaleString()} sats vers ${dest} ?`,
       onConfirm: async () => {
         setLoading(true);
         setError("");
@@ -768,40 +831,26 @@ export function Ark({ onBack }: ArkProps) {
           Board on-chain → ARK
         </div>
         <p className="text-muted" style={{ fontSize: "12px", marginBottom: "12px" }}>
-          Envoyez des bitcoins on-chain à cette adresse pour les boarder dans ARK.
+          Déplace des fonds de votre portefeuille on-chain OZark vers ARK (fonds confirmés requis).
         </p>
-        <div
-          style={{
-            padding: "12px",
-            background: "rgba(0,0,0,0.2)",
-            borderRadius: "10px",
-            border: "1px solid var(--border)",
-            wordBreak: "break-all",
-            marginBottom: "12px",
-            display: "flex",
-            alignItems: "center",
-            gap: "10px",
-          }}
-        >
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px", flex: 1 }}>
-            {boardAddress || "Chargement..."}
-          </span>
-          <button
-            className="btn btn-ghost"
-            onClick={() => {
-              if (!boardAddress) return;
-              navigator.clipboard.writeText(boardAddress);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            }}
-            disabled={!boardAddress}
-          >
-            {copied ? <Check size={16} /> : <Copy size={16} />}
+        <div style={{ display: "flex", gap: "10px" }}>
+          <input
+            className="input"
+            type="number"
+            placeholder="Montant (sats)"
+            value={boardAmount}
+            onChange={(e) => setBoardAmount(e.target.value)}
+            style={{ flex: 1 }}
+          />
+          <button className="btn btn-secondary" onClick={boardOnchain} disabled={loading || !boardAmount}>
+            <Anchor size={16} /> Board
           </button>
         </div>
-        <button className="btn btn-secondary" onClick={fetchBoardAddress} disabled={loading}>
-          <RefreshCw size={16} /> Nouvelle adresse de board
-        </button>
+        {boardResult && (
+          <div className="text-muted" style={{ marginTop: "12px", fontSize: "12px", wordBreak: "break-all" }}>
+            TXID: {boardResult}
+          </div>
+        )}
       </motion.div>
 
       <motion.div
@@ -907,7 +956,14 @@ export function Ark({ onBack }: ArkProps) {
             <div className="text-muted" style={{ fontSize: "12px", marginBottom: "8px" }}>
               Total: {exitStatus.total_sats.toLocaleString()} sats · Claimable: {exitStatus.claimable_sats.toLocaleString()} sats
               {exitStatus.pending_sats !== undefined && ` · En attente: ${exitStatus.pending_sats.toLocaleString()} sats`}
+              {exitStatus.claimable_at_height != null && ` · Récupérable au bloc ${exitStatus.claimable_at_height.toLocaleString()}`}
             </div>
+            {exitStatus.awaiting_cpfp > 0 && (
+              <div className="error" style={{ fontSize: "12px", marginBottom: "8px" }}>
+                {exitStatus.awaiting_cpfp} transaction(s) de sortie attendent leurs frais (CPFP). Solde on-chain confirmé :{" "}
+                {exitStatus.onchain_confirmed_sats.toLocaleString()} sats. Alimentez le portefeuille on-chain puis actualisez.
+              </div>
+            )}
             {exitStatus.exits.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 {exitStatus.exits.map((ex) => (
@@ -935,7 +991,7 @@ export function Ark({ onBack }: ArkProps) {
         <div style={{ display: "flex", gap: "10px" }}>
           <input
             className="input"
-            placeholder="Adresse de réception on-chain"
+            placeholder="Adresse on-chain (vide = portefeuille OZark)"
             value={drainAddress}
             onChange={(e) => setDrainAddress(e.target.value)}
             style={{ flex: 1 }}
@@ -943,7 +999,7 @@ export function Ark({ onBack }: ArkProps) {
           <button
             className="btn btn-primary"
             onClick={drainExits}
-            disabled={loading || !drainAddress || !exitStatus || exitStatus.claimable_sats === 0}
+            disabled={loading || !exitStatus || exitStatus.claimable_sats === 0}
           >
             Claim
           </button>

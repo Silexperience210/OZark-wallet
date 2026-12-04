@@ -57,7 +57,7 @@ export function ConfirmModal({
         <h2 id="confirm-title" className="title-md" style={{ marginBottom: "12px" }}>
           {title}
         </h2>
-        <p id="confirm-message" className="text-muted" style={{ marginBottom: "24px", lineHeight: 1.5 }}>
+        <p id="confirm-message" className="text-muted" style={{ marginBottom: "24px", lineHeight: 1.5, whiteSpace: "pre-line" }}>
           {message}
         </p>
         <div style={{ display: "flex", gap: "12px", justifyContent: "flex-end" }}>

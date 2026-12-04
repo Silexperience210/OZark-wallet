@@ -38,7 +38,7 @@ pub enum OnchainError {
 
 pub type SharedWallet = Arc<tokio::sync::Mutex<PersistedWallet<Connection>>>;
 
-fn build_descriptors(
+pub(crate) fn build_descriptors(
     mnemonic: &str,
     passphrase: Option<&str>,
     network: Network,

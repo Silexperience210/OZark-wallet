@@ -123,8 +123,26 @@ async fn initialize_wallet_state(
     let ark_state = state.ark.clone();
     let ark_init = state.bg_init.clone();
     let mnemonic_for_ark = mnemonic.to_string();
+    // Bark uses OZark's on-chain wallet to pay exit fees (CPFP) and to board.
+    let (onchain_for_ark, onchain_db_for_ark) = {
+        let w = state.onchain.lock().map_err(|e| e.to_string())?;
+        let p = state.onchain_db_path.lock().map_err(|e| e.to_string())?;
+        (
+            w.as_ref().cloned().ok_or("on-chain wallet not initialized")?,
+            p.as_ref().cloned().ok_or("on-chain wallet not initialized")?,
+        )
+    };
     let ark_handle = tauri::async_runtime::spawn(async move {
-        match ark::ArkService::start(mnemonic_for_ark, network, ark_db, ark_config).await {
+        match ark::ArkService::start(
+            mnemonic_for_ark,
+            network,
+            ark_db,
+            ark_config,
+            onchain_for_ark,
+            onchain_db_for_ark,
+        )
+        .await
+        {
             Ok(service) => {
                 if let Ok(mut guard) = ark_state.lock() {
                     *guard = Some(service);
@@ -1094,12 +1112,20 @@ pub fn save_ark_config_command(
     // Validate network and URLs before persisting anything.
     validate_ark_config(&config)?;
 
+    // Keep a bitcoind chain source set in ark-config.json (not editable in the
+    // UI) as long as the network does not change.
+    let bitcoind = ark::load_ark_config(&app_handle)
+        .ok()
+        .filter(|prev| prev.network == config.network)
+        .and_then(|prev| prev.bitcoind);
+
     // Persist the non-sensitive part of the config without the token.
     let cfg = ark::ArkConfig {
         server_address: config.server_address,
         esplora_address: config.esplora_address,
         server_access_token: None,
         network: config.network,
+        bitcoind,
     };
     ark::save_ark_config(&app_handle, &cfg)?;
 
@@ -1144,6 +1170,32 @@ pub async fn send_ark_onchain_command(
         guard.as_ref().cloned().ok_or("Wallet not unlocked")?
     };
     service.send_onchain(address, amount_sats).await
+}
+
+/// Estimated on-chain cost of a unilateral exit of the whole Ark balance, to
+/// show before the user confirms the exit.
+#[command]
+pub async fn estimate_ark_exit_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::service::ExitCostEstimate, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.estimate_exit().await
+}
+
+/// Board `amount_sats` from the on-chain wallet into Ark. Returns the funding txid.
+#[command]
+pub async fn board_onchain_command(
+    state: State<'_, WalletState>,
+    amount_sats: u64,
+) -> Result<String, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.board_from_onchain(amount_sats).await
 }
 
 #[command]

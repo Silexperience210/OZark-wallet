@@ -5165,9 +5165,13 @@ version = "0.5.16"
 dependencies = [
  "aes-gcm",
  "android_logger",
+ "anyhow",
  "arti-client",
+ "async-trait",
+ "bark-bitcoin-ext 0.9.0",
  "bark-wallet",
  "base64 0.22.1",
+ "bdk_bitcoind_rpc",
  "bdk_esplora",
  "bdk_wallet",
  "bip39",
