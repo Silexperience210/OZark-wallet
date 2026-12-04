@@ -97,6 +97,10 @@ pub fn persist_wallet(
 ///
 /// If a SQLite database already exists at `db_path`, the wallet is loaded from it
 /// so that address indexes and UTXOs survive application restarts.
+// bdk_wallet 3.2 (version imposed by Bark 0.9) deprecates the in-wallet keymap
+// (`extract_keys`, `keymap`) in favour of caller-owned signers. Moving to that
+// API is a rewrite of the signing path, out of scope here; behaviour is unchanged.
+#[allow(deprecated)]
 pub fn create_wallet(
     mnemonic: &str,
     passphrase: Option<&str>,
@@ -435,6 +439,8 @@ pub async fn send_to_address(
 
     {
         let wallet = wallet.lock().await;
+        // Deprecated in bdk_wallet 3.2 (imposed by Bark 0.9): see create_wallet.
+        #[allow(deprecated)]
         wallet
             .sign(&mut psbt, bdk_wallet::SignOptions::default())
             .map_err(|e| OnchainError::Bdk(e.to_string()))?;
