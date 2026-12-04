@@ -123,6 +123,7 @@ pub fn run() {
             commands::send_onchain,
             commands::preview_onchain_send,
             commands::estimate_ark_send_fee,
+            commands::lock_wallet,
             commands::get_ark_address_command,
             commands::get_arkade_address_command,
             commands::sync_ark_wallet_command,

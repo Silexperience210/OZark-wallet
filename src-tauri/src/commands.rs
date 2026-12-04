@@ -336,6 +336,27 @@ pub async fn delete_wallet_command(
 
     // 3. Clear in-memory wallet state so the UI cannot keep spending from a deleted
     //    wallet. Dropping the tapd client also tears down its gRPC streams (Drop).
+    drop_unlocked_state(&state).await;
+
+    // 4. Remove every on-disk data file this wallet created so no plaintext config,
+    //    SQLite database, or Tor cache survives the reset.
+    let data_dir = WalletState::data_dir(&app_handle)?;
+    purge_wallet_files(&data_dir);
+
+    Ok(())
+}
+
+/// Forget everything an unlock put in memory: background tasks (tapd connect and
+/// supervisor, which hold a copy of the password), the on-chain wallet (private
+/// keys), the Ark service (Bark wallet and seed; its thread and maintenance stop
+/// once the last handle is dropped), the tapd client (macaroon) and the Nostr
+/// keys. Files are untouched.
+pub(crate) async fn drop_unlocked_state(state: &WalletState) {
+    if let Ok(mut tasks) = state.bg_tasks.lock() {
+        for t in tasks.drain(..) {
+            t.abort();
+        }
+    }
     if let Ok(mut guard) = state.onchain.lock() {
         *guard = None;
     }
@@ -346,18 +367,23 @@ pub async fn delete_wallet_command(
         let mut guard = state.taproot.lock().await;
         *guard = None;
     }
+    if let Ok(mut guard) = state.nostr.lock() {
+        *guard = None;
+    }
     if let Ok(mut guard) = state.onchain_db_path.lock() {
         *guard = None;
     }
     if let Ok(mut init) = state.bg_init.lock() {
         *init = crate::BackgroundInit::default();
     }
+}
 
-    // 4. Remove every on-disk data file this wallet created so no plaintext config,
-    //    SQLite database, or Tor cache survives the reset.
-    let data_dir = WalletState::data_dir(&app_handle)?;
-    purge_wallet_files(&data_dir);
-
+/// Lock the wallet: drop every secret and unlocked service from memory. Until
+/// the next `unlock_wallet_command`, every spending command fails with
+/// "Wallet not unlocked".
+#[command]
+pub async fn lock_wallet(state: State<'_, WalletState>) -> Result<(), String> {
+    drop_unlocked_state(&state).await;
     Ok(())
 }
 
@@ -1438,6 +1464,45 @@ pub fn get_tapd_defaults() -> Result<TapdDefaults, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_drops_keys_and_services() {
+        let dir = std::env::temp_dir().join(format!(
+            "ozark-lock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = WalletState::new(dir.clone());
+        let mnemonic =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let db = dir.join("ozark-onchain.db");
+        let w = onchain::create_wallet(mnemonic, None, Network::Signet, &db).unwrap();
+        *state.onchain.lock().unwrap() = Some(Arc::new(tokio::sync::Mutex::new(w)));
+        *state.onchain_db_path.lock().unwrap() = Some(db);
+        *state.nostr.lock().unwrap() =
+            Some(crate::market::identity::keys_from_mnemonic(mnemonic).unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let task = tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            });
+            state.bg_tasks.lock().unwrap().push(task);
+            drop_unlocked_state(&state).await;
+        });
+        assert!(state.onchain.lock().unwrap().is_none());
+        assert!(state.onchain_db_path.lock().unwrap().is_none());
+        assert!(state.nostr.lock().unwrap().is_none());
+        assert!(state.ark.lock().unwrap().is_none());
+        assert!(state.bg_tasks.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn lightning_payment_must_match_confirmed_amount() {

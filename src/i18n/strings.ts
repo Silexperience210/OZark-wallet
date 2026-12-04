@@ -306,6 +306,10 @@ export const translations = {
       noSeed: "Aucune seed générée. Revenez à l'étape précédente.",
     },
 
+    lock: {
+      failed: "Le verrouillage a échoué :",
+    },
+
     // Marketplace
     market: {
       remoteFrozenTitle: "Achat et vente à distance désactivés",
@@ -675,6 +679,10 @@ export const translations = {
     // Wallet creation
     create: {
       noSeed: "No seed generated. Go back to the previous step.",
+    },
+
+    lock: {
+      failed: "Locking failed:",
     },
 
     // Marketplace
