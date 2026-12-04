@@ -170,6 +170,7 @@ pub fn run() {
             commands::offboard_all_command,
             commands::send_ark_onchain_command,
             commands::estimate_ark_exit_command,
+            commands::get_ark_maintenance_status_command,
             commands::board_onchain_command,
             commands::start_ark_exit_command,
             commands::sync_ark_exits_command,

@@ -38,7 +38,7 @@ bdk_bitcoind_rpc = "0.22"
 # Needed to implement bark::onchain::OnchainWalletTrait.
 async-trait = "0.1"
 anyhow = "1"
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 tonic = { version = "0.12", features = ["tls", "tls-roots"] }
 prost = "0.13"
 hex = "0.4"

@@ -66,6 +66,16 @@ interface ExitCostEstimate {
   onchain_shortfall_sats: number;
 }
 
+interface MaintenanceStatus {
+  running: boolean;
+  passes: number;
+  last_run_at?: number | null;
+  vtxos_to_refresh: number;
+  refreshed: boolean;
+  pending_exits: boolean;
+  last_errors: string[];
+}
+
 interface VtxoInfo {
   vtxo_id: string;
   amount_sats: number;
@@ -109,6 +119,7 @@ export function Ark({ onBack }: ArkProps) {
   const [exitStatus, setExitStatus] = useState<ExitStatus | null>(null);
   const [vtxos, setVtxos] = useState<VtxoInfo[]>([]);
   const [tipHeight, setTipHeight] = useState<number | null>(null);
+  const [maintenance, setMaintenance] = useState<MaintenanceStatus | null>(null);
   const [drainAddress, setDrainAddress] = useState("");
   const [exitResult, setExitResult] = useState("");
 
@@ -164,6 +175,7 @@ export function Ark({ onBack }: ArkProps) {
     try {
       await invoke("sync_ark_wallet_command");
       await fetchBalance();
+      setMaintenance(await invoke<MaintenanceStatus>("get_ark_maintenance_status_command"));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -571,6 +583,18 @@ export function Ark({ onBack }: ArkProps) {
             <Shield size={16} /> Refresh VTXOs
           </button>
         </div>
+        {maintenance && (
+          <div className="text-muted" style={{ fontSize: "11px", marginTop: "10px" }}>
+            Maintenance auto (refresh, réceptions Lightning, sorties) :{" "}
+            {maintenance.running
+              ? "en cours…"
+              : maintenance.last_run_at
+                ? `dernière passe ${new Date(maintenance.last_run_at * 1000).toLocaleTimeString()}`
+                : "en attente"}
+            {maintenance.vtxos_to_refresh > 0 && ` · ${maintenance.vtxos_to_refresh} VTXO(s) à rafraîchir`}
+            {maintenance.last_errors.length > 0 && ` · ⚠ ${maintenance.last_errors.join(" ; ")}`}
+          </div>
+        )}
       </motion.div>
 
       {vtxos.length > 0 &&

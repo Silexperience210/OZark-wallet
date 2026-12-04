@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::ark::arkade_address::encode_arkade_address;
 use crate::ark::config::ArkConfig;
 use crate::ark::db_guard;
+use crate::ark::maintenance;
 use crate::ark::onchain_bridge::{OnchainSync, OzarkOnchain};
 use crate::onchain::SharedWallet;
 use crate::wallet::seed::validate_mnemonic;
@@ -196,7 +197,7 @@ impl ExitCostEstimate {
 /// Advance every unilateral exit as far as possible: sync the on-chain wallet
 /// (to see fee funds and confirmations), then let Bark build and broadcast the
 /// CPFP children with OZark's on-chain wallet and move each exit forward.
-async fn progress_exits(wallet: &BarkWallet) -> Result<(), String> {
+pub(crate) async fn progress_exits(wallet: &BarkWallet) -> Result<(), String> {
     if let Err(e) = wallet.sync_onchain().await {
         log::warn!("on-chain sync before exit progress failed: {e:#}");
     }
@@ -216,6 +217,7 @@ async fn confirmed_onchain_sats(onchain: &SharedWallet) -> u64 {
 #[derive(Clone)]
 pub struct ArkService {
     tx: mpsc::UnboundedSender<Request>,
+    maintenance: maintenance::SharedStatus,
 }
 
 impl ArkService {
@@ -233,6 +235,8 @@ impl ArkService {
         let (init_tx, init_rx) = oneshot::channel::<Result<(), String>>();
 
         let onchain_for_bark = onchain.clone();
+        let maintenance: maintenance::SharedStatus = Default::default();
+        let maintenance_status = maintenance.clone();
         std::thread::spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -327,6 +331,10 @@ impl ArkService {
                 };
 
                 let _ = init_tx.send(Ok(()));
+
+                // Background maintenance on its own wallet clone: it never
+                // holds the request queue's lock below.
+                tokio::spawn(maintenance::run(wallet.clone(), maintenance_status));
 
                 let wallet = tokio::sync::Mutex::new(wallet);
 
@@ -862,7 +870,7 @@ impl ArkService {
         init_rx
             .await
             .map_err(|_| "ark service init cancelled")?
-            .map(|_| Self { tx })
+            .map(|_| Self { tx, maintenance })
     }
 
     pub async fn new_address(&self) -> Result<String, String> {
@@ -1003,6 +1011,14 @@ impl ArkService {
             })
             .map_err(|_| "ark service stopped")?;
         rx.await.map_err(|_| "ark service dropped response")?
+    }
+
+    /// Status of the last automatic maintenance pass.
+    pub fn maintenance_status(&self) -> maintenance::MaintenanceStatus {
+        self.maintenance
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
     }
 
     pub async fn estimate_exit(&self) -> Result<ExitCostEstimate, String> {

@@ -1172,6 +1172,16 @@ pub async fn send_ark_onchain_command(
     service.send_onchain(address, amount_sats).await
 }
 
+/// Status of the automatic Ark maintenance (refresh, Lightning claims, exits).
+#[command]
+pub fn get_ark_maintenance_status_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::maintenance::MaintenanceStatus, String> {
+    let guard = state.ark.lock().map_err(|e| e.to_string())?;
+    let service = guard.as_ref().ok_or("Wallet not unlocked")?;
+    Ok(service.maintenance_status())
+}
+
 /// Estimated on-chain cost of a unilateral exit of the whole Ark balance, to
 /// show before the user confirms the exit.
 #[command]
