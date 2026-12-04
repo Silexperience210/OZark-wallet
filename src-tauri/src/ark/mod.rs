@@ -7,3 +7,5 @@ pub mod service;
 
 pub use config::{load_ark_config, save_ark_config, ArkConfig};
 pub use service::ArkService;
+#[cfg(test)]
+mod regtest_e2e;
