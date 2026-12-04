@@ -310,6 +310,16 @@ export const translations = {
       failed: "Le verrouillage a échoué :",
     },
 
+    // Gateway (custodial shared account)
+    gateway: {
+      button: "Compte partagé",
+      title: "Compte partagé (gardé par un tiers)",
+      custodyWarning:
+        "Ce n'est pas de l'auto-garde. Les actifs Taproot et les sats de cet écran sont détenus par l'opérateur de la passerelle, sur son nœud. Ton solde n'est qu'une ligne dans son grand livre : il peut déplacer, bloquer ou perdre ces fonds, et ta seed OZark ne permet pas de les récupérer sans lui. N'y laisse que ce que tu acceptes de lui confier.",
+      authNote:
+        "L'app signe chaque requête avec ta clé Nostr (NIP-98) : cela t'identifie auprès de l'opérateur, mais ne protège pas tes fonds contre lui.",
+    },
+
     // Marketplace
     market: {
       remoteFrozenTitle: "Achat et vente à distance désactivés",
@@ -683,6 +693,16 @@ export const translations = {
 
     lock: {
       failed: "Locking failed:",
+    },
+
+    // Gateway (custodial shared account)
+    gateway: {
+      button: "Shared account",
+      title: "Shared account (held by a third party)",
+      custodyWarning:
+        "This is not self-custody. The Taproot assets and sats on this screen are held by the gateway operator, on their node. Your balance is only a line in their ledger: they can move, freeze or lose these funds, and your OZark seed cannot recover them without the operator. Only keep here what you accept to entrust to them.",
+      authNote:
+        "The app signs every request with your Nostr key (NIP-98): this identifies you to the operator, but does not protect your funds from them.",
     },
 
     // Marketplace

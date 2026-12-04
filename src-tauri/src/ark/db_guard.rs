@@ -161,7 +161,8 @@ pub fn migration_failed_message(err: &str, prepared: &Prepared) -> String {
             "the Ark database could not be migrated from schema version {from} to \
              {BARK_SCHEMA_VERSION} (bark-wallet 0.9.0): {err}. A copy of the database taken \
              before the migration is at {}. Do not delete it: it holds your Ark funds' state. \
-             See CHANGEMENTS.md (section migration) for the recovery steps.",
+             See docs/USER-GUIDE.md, section \"Mise à jour de la base Ark\", for the \
+             recovery steps.",
             backup.display()
         ),
         _ => err.to_string(),

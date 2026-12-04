@@ -804,14 +804,16 @@ export function Gateway({ onBack }: GatewayProps) {
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
         <div>
-          <h1 className="title-lg">Vault partagé</h1>
-          <p className="text-muted" style={{ fontSize: 13 }}>
-            Assets Taproot via le gateway — le nœud est partagé, tes avoirs sont isolés.
-          </p>
+          <h1 className="title-lg">{t("gateway.title")}</h1>
         </div>
         <button className="btn btn-ghost" onClick={onBack}>
           <ArrowLeft size={18} /> Retour
         </button>
+      </div>
+
+      {/* Permanent custody notice: the operator holds every fund on this screen. */}
+      <div className="error" role="note" style={{ marginBottom: 14, fontSize: 13, lineHeight: 1.5 }}>
+        {t("gateway.custodyWarning")}
       </div>
 
       {/* Settings */}
@@ -833,7 +835,7 @@ export function Gateway({ onBack }: GatewayProps) {
           </button>
         </div>
         <p className="text-muted" style={{ fontSize: 11 }}>
-          Le macaroon reste sur le nœud. L'app signe chaque requête avec ta clé Nostr (NIP-98).
+          {t("gateway.authNote")}
         </p>
       </div>
 

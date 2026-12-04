@@ -19,6 +19,7 @@ A self-custodial Bitcoin wallet for mobile and desktop, combining on-chain Bitco
 - **Embedded Tor** — `arti-client` 0.20 lets you connect to `.onion` tapd hosts without an external Tor app.
 - **Self-custody security** — BIP39 seed encrypted with Stronghold and Argon2id key derivation; password never leaves the Rust backend.
 - **Physical backup** — encrypted QR codes and NFC read/write on mobile.
+- **Shared account (gateway) — custodial** — the optional gateway screen keeps Taproot assets and sats on an operator's node; your balance is a line in the operator's ledger. This part is *not* self-custodial (see `docs/USER-GUIDE.md`).
 - **Continuous delivery** — GitHub Actions builds a signed universal Android APK and publishes a GitHub Release on every `v*` tag.
 
 ## Tech Stack

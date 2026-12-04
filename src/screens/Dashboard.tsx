@@ -6,6 +6,7 @@ import {
   Zap,
   Layers,
   Shield,
+  Server,
   LogOut,
   Eye,
   EyeOff,
@@ -379,7 +380,7 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
             <Store size={18} /> Marché
           </button>
           <button className="btn btn-ghost" onClick={onGateway}>
-            <Shield size={18} /> Vault
+            <Server size={18} /> {t("gateway.button")}
           </button>
           <button className="btn btn-ghost" onClick={onHistory}>
             <History size={18} /> {t("dashboard.history")}
