@@ -17,6 +17,7 @@ import {
   ShieldOff,
 } from "lucide-react";
 import { useNotification } from "../contexts/NotificationContext";
+import { useI18n } from "../i18n/I18nContext";
 
 interface MarketProps {
   onBack: () => void;
@@ -272,6 +273,7 @@ function TraderPanel({
 
 export function Market({ onBack }: MarketProps) {
   const { notify } = useNotification();
+  const { t } = useI18n();
   const [view, setView] = useState<"list" | "detail" | "create" | "remote">("list");
   const [markets, setMarkets] = useState<MarketView[]>([]);
   const [remote, setRemote] = useState<DiscoveredToken[]>([]);
@@ -855,13 +857,10 @@ export function Market({ onBack }: MarketProps) {
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.1 }} className="glass-card" style={{ padding: 20, marginBottom: 20, borderColor: "#ff446655" }}>
             <div className="text-secondary" style={{ marginBottom: 8, display: "flex", gap: 8, alignItems: "center" }}>
               <ShieldOff size={16} style={{ color: "#ff4466", flexShrink: 0 }} />
-              Achat et vente à distance désactivés
+              {t("market.remoteFrozenTitle")}
             </div>
             <div className="text-muted" style={{ fontSize: 13, lineHeight: 1.5 }}>
-              Le règlement avec un desk distant n'est pas sûr dans cette version : le montant de la facture
-              n'était pas comparé au devis, n'importe quel compte Nostr pouvait répondre à la place du desk, et la
-              preuve de paiement était invalide. Pour ne jamais envoyer de sats par erreur, OZark ne paie plus
-              aucune facture de desk distant. Le prix et l'historique restent consultables.
+              {t("market.remoteFrozenBody")}
             </div>
           </motion.div>
         </>

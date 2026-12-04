@@ -301,6 +301,18 @@ export const translations = {
       walletSynced: "Wallet synchronisé",
     },
 
+    // Wallet creation
+    create: {
+      noSeed: "Aucune seed générée. Revenez à l'étape précédente.",
+    },
+
+    // Marketplace
+    market: {
+      remoteFrozenTitle: "Achat et vente à distance désactivés",
+      remoteFrozenBody:
+        "Le règlement avec un desk distant n'est pas sûr dans cette version : le montant de la facture n'était pas comparé au devis, n'importe quel compte Nostr pouvait répondre à la place du desk, et la preuve de paiement était invalide. Pour ne jamais envoyer de sats par erreur, OZark ne paie plus aucune facture de desk distant. Le prix et l'historique restent consultables.",
+    },
+
     // Mandatory send summaries (ConfirmModal details)
     review: {
       destination: "Destination",
@@ -658,6 +670,18 @@ export const translations = {
       exitStarted: "Unilateral exit started",
       exitsClaimed: "Exits claimed",
       walletSynced: "Wallet synced",
+    },
+
+    // Wallet creation
+    create: {
+      noSeed: "No seed generated. Go back to the previous step.",
+    },
+
+    // Marketplace
+    market: {
+      remoteFrozenTitle: "Remote buying and selling disabled",
+      remoteFrozenBody:
+        "Settlement with a remote desk is not safe in this version: the invoice amount was not checked against the quote, any Nostr account could answer in the desk's place, and the payment proof was invalid. So that sats are never sent by mistake, OZark no longer pays any remote desk invoice. Price and history remain visible.",
     },
 
     // Mandatory send summaries (ConfirmModal details)

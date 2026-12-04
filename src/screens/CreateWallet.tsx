@@ -2,6 +2,7 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, Copy, Check, RefreshCw } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 
 interface CreateWalletProps {
   onBack: () => void;
@@ -9,6 +10,7 @@ interface CreateWalletProps {
 }
 
 export function CreateWallet({ onBack, onCreated }: CreateWalletProps) {
+  const { t } = useI18n();
   const [step, setStep] = useState<"generate" | "backup" | "password">("generate");
   const [mnemonic, setMnemonic] = useState("");
   const [password, setPassword] = useState("");
@@ -48,7 +50,7 @@ export function CreateWallet({ onBack, onCreated }: CreateWalletProps) {
       // tirait une nouvelle phrase côté Rust : les mots recopiés ne
       // restauraient alors pas le wallet réellement créé.
       if (!mnemonic.trim()) {
-        setError("Aucune seed générée. Revenez à l'étape précédente.");
+        setError(t("create.noSeed"));
         return;
       }
       await invoke("import_wallet", { password, mnemonic: mnemonic.trim() });
