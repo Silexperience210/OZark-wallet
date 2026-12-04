@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -59,6 +59,10 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
   const [sendAddress, setSendAddress] = useState("");
   const [sendAmount, setSendAmount] = useState("");
   const [sendFee, setSendFee] = useState("10");
+  // Suggested fee rates from Bark's chain source; the field follows the
+  // "regular" rate until the user edits it.
+  const [feeHint, setFeeHint] = useState<{ fast: number; regular: number; slow: number } | null>(null);
+  const feeEditedRef = useRef(false);
   const [sendTxid, setSendTxid] = useState("");
   const [network, setNetwork] = useState("signet");
   const [passwordPromptOpen, setPasswordPromptOpen] = useState(false);
@@ -100,6 +104,7 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
     fetchAddress();
     fetchArkAddress();
     fetchArkBalance();
+    fetchFeeRates();
     fetchOnchainBalance();
     fetchTaprootBalances();
     loadNetwork();
@@ -173,6 +178,18 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
     }
   }
 
+  async function fetchFeeRates() {
+    try {
+      const info = await invoke<{ fee_fast_sat_vb: number; fee_regular_sat_vb: number; fee_slow_sat_vb: number }>(
+        "get_ark_chain_info_command",
+      );
+      setFeeHint({ fast: info.fee_fast_sat_vb, regular: info.fee_regular_sat_vb, slow: info.fee_slow_sat_vb });
+      if (!feeEditedRef.current) setSendFee(String(info.fee_regular_sat_vb));
+    } catch (e) {
+      console.error("fee rates error:", e);
+    }
+  }
+
   async function fetchArkBalance() {
     try {
       const d = await invoke<{ total_sats: number; spendable_sats: number }>(
@@ -194,6 +211,7 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
       setBalance(satoshis);
       await invoke("sync_ark_wallet_command");
       await fetchArkBalance();
+      await fetchFeeRates();
       await fetchTaprootBalances();
     } catch (e) {
       setError(String(e));
@@ -577,9 +595,17 @@ export function Dashboard({ onLogout, onBackup, onTaproot, onLightning, onArk, o
               placeholder={t("dashboard.feeRate")}
               type="number"
               value={sendFee}
-              onChange={(e) => setSendFee(e.target.value)}
+              onChange={(e) => {
+                feeEditedRef.current = true;
+                setSendFee(e.target.value);
+              }}
             />
           </div>
+          {feeHint && (
+            <div className="text-muted" style={{ fontSize: "11px", marginBottom: "8px" }}>
+              sat/vB suggérés : rapide {feeHint.fast} · normal {feeHint.regular} · lent {feeHint.slow}
+            </div>
+          )}
           <div style={{ display: "flex", gap: "10px" }}>
             <button type="button" className="btn btn-primary" onClick={sendOnchain} disabled={loading || !sendAddress || !sendAmount}>
               <Send size={16} /> {t("send")}

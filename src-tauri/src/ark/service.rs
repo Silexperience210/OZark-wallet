@@ -34,6 +34,9 @@ enum Request {
     BalanceDetails {
         respond: oneshot::Sender<Result<ArkBalanceDetails, String>>,
     },
+    ChainInfo {
+        respond: oneshot::Sender<Result<ChainInfo, String>>,
+    },
     PayLightningInvoice {
         invoice: String,
         amount_sats: Option<u64>,
@@ -144,6 +147,49 @@ pub struct ExitStatusSummary {
     pub onchain_confirmed_sats: u64,
     /// Block height at which every tracked exit becomes claimable, if known.
     pub claimable_at_height: Option<u32>,
+}
+
+/// Chain tip and fee rates from Bark's chain source, i.e. the Esplora or
+/// bitcoind configured for the wallet's network. Replaces the UI's direct
+/// call to mainnet mempool.space, which ignored the network and Tor.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChainInfo {
+    pub network: String,
+    pub tip_height: Option<u32>,
+    /// Set when the tip could not be read (the fee rates may then be
+    /// Bark's fallback rate).
+    pub tip_error: Option<String>,
+    pub fee_fast_sat_vb: u64,
+    pub fee_regular_sat_vb: u64,
+    pub fee_slow_sat_vb: u64,
+}
+
+/// Round a fee rate up to whole sat/vB, never below 1 (relay minimum).
+pub fn sat_per_vb(rate: bitcoin::FeeRate) -> u64 {
+    rate.to_sat_per_vb_ceil().max(1)
+}
+
+impl ChainInfo {
+    pub fn new(
+        network: Network,
+        tip: Result<u32, String>,
+        fast: bitcoin::FeeRate,
+        regular: bitcoin::FeeRate,
+        slow: bitcoin::FeeRate,
+    ) -> Self {
+        let (tip_height, tip_error) = match tip {
+            Ok(h) => (Some(h), None),
+            Err(e) => (None, Some(e)),
+        };
+        Self {
+            network: network.to_string(),
+            tip_height,
+            tip_error,
+            fee_fast_sat_vb: sat_per_vb(fast),
+            fee_regular_sat_vb: sat_per_vb(regular),
+            fee_slow_sat_vb: sat_per_vb(slow),
+        }
+    }
 }
 
 /// Ark balance as Bark accounts for it (`Wallet::balance`), including funds
@@ -442,6 +488,33 @@ impl ArkService {
                                         .ok_or_else(|| "ARK balance overflow".to_string())
                                 })?;
                                 Ok::<_, String>(sats)
+                            }
+                            .await;
+                            let _ = respond.send(res);
+                        }
+                        Request::ChainInfo { respond } => {
+                            let res = async {
+                                let wallet = wallet.lock().await;
+                                let chain = wallet.chain();
+                                if let Err(e) = chain
+                                    .update_fee_rates(wallet.config().fallback_fee_rate)
+                                    .await
+                                {
+                                    log::warn!("fee rate update failed: {e:#}");
+                                }
+                                let tip = chain
+                                    .tip()
+                                    .await
+                                    .map(|h| h.to_u32())
+                                    .map_err(|e| format!("{e:#}"));
+                                let rates = chain.fee_rates().await;
+                                Ok::<_, String>(ChainInfo::new(
+                                    chain.network(),
+                                    tip,
+                                    rates.fast,
+                                    rates.regular,
+                                    rates.slow,
+                                ))
                             }
                             .await;
                             let _ = respond.send(res);
@@ -956,6 +1029,14 @@ impl ArkService {
         rx.await.map_err(|_| "ark service dropped response")?
     }
 
+    pub async fn chain_info(&self) -> Result<ChainInfo, String> {
+        let (respond, rx) = oneshot::channel();
+        self.tx
+            .send(Request::ChainInfo { respond })
+            .map_err(|_| "ark service stopped")?;
+        rx.await.map_err(|_| "ark service dropped response")?
+    }
+
     pub async fn balance_details(&self) -> Result<ArkBalanceDetails, String> {
         let (respond, rx) = oneshot::channel();
         self.tx
@@ -1138,6 +1219,19 @@ mod tests {
 
     fn sat(n: u64) -> Amount {
         Amount::from_sat(n)
+    }
+
+    #[test]
+    fn chain_info_rounds_fee_rates_up() {
+        let r = |kwu| bitcoin::FeeRate::from_sat_per_kwu(kwu);
+        // 2.5 sat/vB -> 3 ; 0 -> 1 (relay floor) ; 20 sat/vB exact.
+        let c = ChainInfo::new(Network::Signet, Ok(812_345), r(5_000), r(625), r(0));
+        assert_eq!(c.network, "signet");
+        assert_eq!(c.tip_height, Some(812_345));
+        assert_eq!((c.fee_fast_sat_vb, c.fee_regular_sat_vb, c.fee_slow_sat_vb), (20, 3, 1));
+        let c = ChainInfo::new(Network::Regtest, Err("down".into()), r(250), r(250), r(250));
+        assert_eq!(c.tip_height, None);
+        assert_eq!(c.tip_error.as_deref(), Some("down"));
     }
 
     #[test]

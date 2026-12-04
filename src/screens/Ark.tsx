@@ -411,14 +411,13 @@ export function Ark({ onBack }: ArkProps) {
       console.error("list vtxos error:", e);
     }
     // Current chain tip so we can turn absolute expiry heights into "in ~N days".
+    // Read from Bark's chain source for the configured network (not mainnet
+    // mempool.space, which was wrong on signet/regtest and bypassed Tor).
     try {
-      const res = await fetch("https://mempool.space/api/blocks/tip/height");
-      if (res.ok) {
-        const h = parseInt(await res.text(), 10);
-        if (!Number.isNaN(h)) setTipHeight(h);
-      }
+      const info = await invoke<{ tip_height?: number | null }>("get_ark_chain_info_command");
+      if (info.tip_height != null) setTipHeight(info.tip_height);
     } catch {
-      // offline — no blocks-left estimate, still show expiry heights
+      // chain source unreachable — no blocks-left estimate, still show expiry heights
     }
   }
 

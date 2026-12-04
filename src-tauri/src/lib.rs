@@ -126,6 +126,7 @@ pub fn run() {
             commands::sync_ark_wallet_command,
             commands::get_ark_balance_command,
             commands::get_ark_balance_details_command,
+            commands::get_ark_chain_info_command,
             commands::pay_lightning_invoice,
             commands::decode_lightning_invoice,
             commands::create_bolt11_invoice,

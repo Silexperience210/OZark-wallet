@@ -513,6 +513,19 @@ pub async fn get_ark_balance_command(state: State<'_, WalletState>) -> Result<u6
     service.balance().await
 }
 
+/// Chain tip and fee rates (fast/regular/slow) from Bark's chain source for
+/// the configured network.
+#[command]
+pub async fn get_ark_chain_info_command(
+    state: State<'_, WalletState>,
+) -> Result<ark::service::ChainInfo, String> {
+    let service = {
+        let guard = state.ark.lock().map_err(|e| e.to_string())?;
+        guard.as_ref().cloned().ok_or("Wallet not unlocked")?
+    };
+    service.chain_info().await
+}
+
 /// Detailed Ark balance (spendable, needs refresh, and every pending kind).
 #[command]
 pub async fn get_ark_balance_details_command(
